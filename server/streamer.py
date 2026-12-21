@@ -46,7 +46,7 @@ class Session:
         self.closed = False
         self.proc = self.temp = None
         self.path = library.resolve(key)
-        self.info = media.probe(self.path, settings.ffprobe)
+        self.info = media.probe(self.path, settings.ffprobe, library.db)
 
     def select(self, body):
         with self.lock:
@@ -63,10 +63,13 @@ class Session:
             else:
                 self.spawn(output.first)
             root = f"/api/tv/stream/m/{self.sid}/{self.variant}/"
-            return dict(sid=self.sid, variant=self.variant, mode=output.mode, container=output.container,
+            play = dict(sid=self.sid, variant=self.variant, mode=output.mode, container=output.container,
                         url=root + ("file" if direct else "index.m3u8"), duration=self.info.duration,
                         start=start, t0=output.times[0], segments=self.info.markers,
                         audio=self.info.audio, audio_sel=output.audio["i"] if output.audio else None)
+            if following := self.library.snapshot.next_episode(self.key):
+                play["next_episode"] = following
+            return play
 
     def spawn(self, index):
         self.clear()
@@ -196,6 +199,28 @@ class Manager:
         self.pending = 0
         self.lock = threading.Lock()
         self.stopped = threading.Event()
+        self.warming = None
+
+    def preprobe(self, key):
+        """Keep one speculative probe, with no queue as the user moves between titles."""
+        def warm():
+            try:
+                media.probe(self.library.resolve(key), self.settings.ffprobe, self.library.db)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Playback will retry and report an error if the file is still unavailable.
+            finally:
+                with self.lock:
+                    self.warming = None
+
+        with self.lock:
+            if self.stopped.is_set() or self.warming is not None:
+                return
+            worker = threading.Thread(target=warm, daemon=True)
+            self.warming = key, worker
+            try:
+                worker.start()
+            except RuntimeError:
+                self.warming = None
 
     def open(self, body):
         key = body.get("id")
@@ -205,9 +230,12 @@ class Manager:
             if self.stopped.is_set() or len(self.sessions) + self.pending >= MAX_SESSIONS:
                 abort(429)
             self.pending += 1
+            worker = self.warming[1] if self.warming and self.warming[0] == key else None
         session = None
         try:
             # Probe without holding the manager lock. An existing stream must stay responsive.
+            if worker:
+                worker.join()
             session = Session(self.settings, self.library, key)
             play = session.select(body)
             with self.lock:
@@ -258,8 +286,11 @@ class Manager:
         with self.lock:
             sessions = list(self.sessions.values())
             self.sessions.clear()
+            warming = self.warming
         for session in sessions:
             session.close()
+        if warming:
+            warming[1].join()
 
 
 def routes(manager):

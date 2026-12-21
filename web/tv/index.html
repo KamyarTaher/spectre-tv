@@ -31,22 +31,35 @@
   </div>
   <div id="player" role="dialog" aria-modal="true" aria-label="Video player" hidden>
     <video id="screen" playsinline preload="auto"></video>
+    <div class="player-prompts" aria-live="polite">
+      <button id="skip" class="prompt-pill" type="button" hidden>Skip Intro</button>
+      <button id="next-ep" class="prompt-pill primary" type="button" hidden>Next Episode</button>
+    </div>
     <div class="transport">
-      <button id="back">Back</button>
+      <button id="back" type="button">Back</button>
       <div class="controls">
         <h2 id="playing"></h2>
         <div class="timeline">
-          <span id="elapsed">0:00</span>
+          <span id="elapsed" class="timecode">0:00</span>
           <input id="scrub" aria-label="Playback position" type="range" min="0" max="1" step="0.1" value="0">
-          <span id="duration"></span>
+          <span class="time-end">
+            <span id="remaining" class="timecode remaining">-0:00</span>
+            <span class="time-sep" aria-hidden="true">/</span>
+            <span id="duration" class="timecode duration">0:00</span>
+          </span>
         </div>
         <div class="actions">
-          <button id="rewind">−10 s</button>
-          <button id="toggle" class="primary">Play</button>
-          <button id="forward">+10 s</button>
-          <button id="skip" hidden>Skip intro</button>
+          <button id="rewind" type="button">−10 s</button>
+          <button id="toggle" class="primary" type="button">Play</button>
+          <button id="forward" type="button">+10 s</button>
           <select id="audio" aria-label="Audio track" hidden></select>
-          <button id="full">Full Screen</button>
+          <button id="full" type="button">Full Screen</button>
+        </div>
+        <div class="shortcuts" aria-hidden="true">
+          <span><kbd>Space</kbd> Play/Pause</span>
+          <span><kbd>←/→</kbd> ±10s</span>
+          <span><kbd>F</kbd> Fullscreen</span>
+          <span><kbd>Esc</kbd> Back</span>
         </div>
       </div>
     </div>

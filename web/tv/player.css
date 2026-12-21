@@ -4,27 +4,76 @@
 .transport {
   display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start;
   padding: max(2rem, env(safe-area-inset-top), var(--mac-inset-top, 0px)) var(--edge)
-           max(2rem, env(safe-area-inset-bottom));
-  background: linear-gradient(0deg, #000e, transparent 58%, #0006);
-  transition: opacity .2s ease; pointer-events: none;
+           max(1.8rem, env(safe-area-inset-bottom));
+  background: linear-gradient(0deg, #000000eb 0%, #000000ad 24%, transparent 56%, #00000094 100%);
+  transition: opacity 220ms ease; pointer-events: none;
 }
 .transport > * { pointer-events: auto; }
 .quiet .transport { opacity: 0; }
 .quiet .transport > * { pointer-events: none; }
 .quiet { cursor: none; }
 .controls { width: 100%; }
-.controls h2 { text-shadow: 0 .1rem .3rem black; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.timeline { display: flex; align-items: center; gap: 1rem; margin: .65rem 0 1rem; }
+.controls h2 {
+  text-shadow: 0 .12rem .45rem #000000cc; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; margin-bottom: .35rem;
+}
+.timeline { display: flex; align-items: center; gap: .95rem; margin: .55rem 0 .95rem; }
+.timecode {
+  font-size: .96rem; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--soft); white-space: nowrap; text-shadow: 0 .08rem .3rem #000000aa;
+}
+.time-end { display: inline-flex; align-items: center; gap: .38rem; white-space: nowrap; }
+.timecode.remaining { color: white; }
+.time-sep, .timecode.duration { color: var(--muted); }
 #scrub { cursor: pointer; flex: 1; height: 2.25rem; accent-color: var(--red); }
 #full { margin-left: auto; }
 #audio { max-width: 15rem; }
+
+/* Floating Skip & Next Episode Prompts (remain visible even when transport is quiet) */
+.player-prompts {
+  position: fixed; right: var(--edge); bottom: 11.4rem; z-index: 3;
+  display: flex; align-items: center; gap: .75rem; pointer-events: none;
+}
+.prompt-pill {
+  pointer-events: auto; min-height: 2.95rem; padding: .6rem 1.35rem;
+  border-radius: 4rem; background: #14161ee6; border: 1px solid #ffffff38;
+  color: white; font-weight: 700; font-size: 1rem;
+  box-shadow: 0 .7rem 2rem #000000b3;
+  transition: transform 150ms var(--ease), opacity 180ms ease;
+}
+.prompt-pill:hover { background: #262a38f2; border-color: #ffffff66; transform: scale(1.03); }
+.prompt-pill.primary { background: white; color: #101217; border-color: transparent; }
+.prompt-pill.primary:hover { background: var(--soft); }
+
+/* Desktop & TV Keyboard / Remote Shortcut Hints */
+.shortcuts {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 1.25rem;
+  margin-top: .85rem; color: #d0d4e2b8; font-size: .82rem; font-weight: 500;
+  pointer-events: none; user-select: none;
+}
+.shortcuts span { display: inline-flex; align-items: center; gap: .38rem; }
+.shortcuts kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: .12rem .42rem; border-radius: .3rem; background: #ffffff16;
+  border: 1px solid #ffffff29; font-family: var(--mono); font-size: .76rem; color: #f2f4fb;
+}
+
 #status {
   position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); padding: 1rem 1.6rem;
-  background: #15171ee6; border-radius: 1rem; font-size: 1.15rem; text-align: center;
+  background: #15171ee6; border: 1px solid #ffffff1a; border-radius: 1rem;
+  font-size: 1.15rem; text-align: center;
 }
 @media (max-width: 800px) {
   .transport { padding-top: 1rem; padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
   .transport button, .transport select { font-size: .95rem; padding: .5rem .8rem; }
-  .timeline { margin: .25rem 0 .5rem; }
+  .timeline { margin: .25rem 0 .5rem; gap: .6rem; }
+  .time-sep, .timecode.duration { display: none; }
   .controls h2 { font-size: 1.2rem; }
+  .player-prompts { bottom: 8.6rem; }
+  .prompt-pill { min-height: 2.55rem; padding: .48rem 1rem; font-size: .92rem; }
+  .shortcuts { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prompt-pill { transition: none; }
+  .prompt-pill:hover { transform: none; }
 }

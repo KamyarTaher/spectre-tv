@@ -92,17 +92,55 @@ interface Window {
   Hls?: HlsConstructor;
 }
 
+interface SpectreMediaSpecs {
+  resolution?: string;
+  width?: number;
+  height?: number;
+  hdr?: boolean | string;
+  video?: string;
+  video_codec?: string;
+  codec?: string;
+  audio?: string;
+  audio_codec?: string;
+  channels?: number | string;
+  runtime?: string | number;
+  duration?: number;
+}
+
+interface SpectreEpisode {
+  id: string;
+  play_id?: string;
+  season: number;
+  episode: number;
+  title?: string;
+  progress?: {
+    position?: number;
+    duration?: number;
+    ended?: boolean;
+    updated?: number;
+  } | null;
+}
+
 interface SpectreMediaItem {
   id: string;
   play_id: string;
   media_type: 'movie' | 'tv';
   tmdb_id?: number;
   title: string;
+  year?: number | null;
+  overview?: string;
+  backdrop?: string;
+  poster?: string;
+  count?: number;
+  in_watchlist?: boolean;
   position: number;
   duration: number;
   ended: boolean;
   season: number;
   episode: number;
+  specs?: SpectreMediaSpecs | string[];
+  episodes?: SpectreEpisode[];
+  next_episode?: Partial<SpectreMediaItem> & {id?: string; play_id?: string; series_id?: string} | null;
 }
 
 interface SpectreSpotlight {
@@ -143,6 +181,7 @@ interface SpectreSpotlightController {
   retarget?(target: SpectreSpotlightTarget): boolean;
   dispose(): void;
   setMuted?(muted: boolean): void;
+  setFocus?(x: number, y: number): void;
 }
 
 interface SpectreSpotlightLayer {

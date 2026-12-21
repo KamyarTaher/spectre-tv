@@ -3,6 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN set -eu; driver=""; if [ "$(dpkg --print-architecture)" = amd64 ]; then driver=intel-media-va-driver; fi; \
     apt-get update && apt-get install -y --no-install-recommends ffmpeg $driver \
     && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home spectre \
     && install -d -o spectre -g spectre /state
 WORKDIR /app

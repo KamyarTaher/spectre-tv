@@ -11,6 +11,7 @@ from unittest.mock import patch
 from server.app import create_app, create_stream_app
 from server.config import Settings
 from server.streamer import IDLE_SECONDS
+from server.tv_db import Database
 from server import tv_stream_media as media
 
 
@@ -72,6 +73,16 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(jpeg.mimetype, "image/jpeg")
         self.assertTrue(jpeg.data.startswith(b"\xff\xd8"))
 
+    def test_persistent_matroska_probe_skips_ffprobe_and_cues(self):
+        db = Database(self.root / "persist")
+        original = media.probe(self.path, db=db)
+        self.assertTrue(original.cues)
+        with (patch.object(media, "read_probe", side_effect=AssertionError("unexpected ffprobe")),
+              patch.object(media, "mkv_cues", side_effect=AssertionError("unexpected Cues scan"))):
+            restored = media.probe(self.path, db=Database(db.path.parent))
+        self.assertEqual(original, restored)
+        self.assertEqual(media.plan(self.path, restored, 28.5, "fmp4").times, [28])
+
     def test_probe_preview_and_playback_use_local_inputs(self):
         path = self.root / "-fixture:video.mp4"
         path.write_bytes(self.mp4.read_bytes())
@@ -107,6 +118,7 @@ class PlaybackTests(unittest.TestCase):
         body = self.asset(play, "index.m3u8")
         self.assertIn(b"#EXT-X-PLAYLIST-TYPE:VOD", body)
         self.assertIn(b"#EXT-X-ENDLIST", body)
+        starts = {}
         for i in (4, 9, 0):
             with self.subTest(segment=i):
                 cut = self.root / f"cut{i}.ts"
@@ -115,6 +127,11 @@ class PlaybackTests(unittest.TestCase):
                 self.assertEqual(len(actual), 192 * 108 * 3 // 2)
                 # Compare decoded pixels to the requested source frame, independent of TS mux delay.
                 self.assertTrue(actual == frame(self.path, i * 6), f"wrong first frame for cut {i}")
+                timing = run("ffprobe", "-v", "error", "-select_streams", "v:0",
+                             "-show_entries", "stream=start_time", "-of", "json", cut)
+                starts[i] = float(json.loads(timing)["streams"][0]["start_time"])
+        for i in (4, 9):
+            self.assertAlmostEqual(starts[i] - starts[0], i * 6, delta=.005)
         self.assertEqual(self.stream.get(play["url"].replace("index.m3u8", "s99999.ts")).status_code, 404)
 
     def test_fmp4_seek_and_variant_lifetime(self):

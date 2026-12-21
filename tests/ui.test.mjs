@@ -2,7 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {episode, icon, nextFocus, playLabel, time} from '../web/tv/ui.js';
+import {
+  cardBadge, defaultSeason, episode, formatRuntime, groupSeasons, icon,
+  nextFocus, playLabel, remainingTime, resolveSkipMarker, shouldShowNextEpisode,
+  specPills, time,
+} from '../web/tv/ui.js';
+import {
+  AMBIENT_STORAGE_KEY, getAmbientPref, mountAmbient, setAmbientPref, shouldRunAmbient,
+} from '../web/tv/ambient.js';
 import {nativeHls} from '../web/tv/player.js';
 import {mount} from '../web/tv/spotlights/runtime.js';
 
@@ -22,6 +29,7 @@ function globals(t, values) {
 test('only built-in icons supply SVG markup', t => {
   globals(t, {document: {createElementNS: () => ({setAttribute() {}, innerHTML: ''})}});
   assert.match(icon('play').innerHTML, /<path/);
+  assert.match(icon('next').innerHTML, /<path/);
   for (const key of ['constructor', 'toString', '__proto__', 'unknown']) {
     assert.equal(icon(key).innerHTML, '');
   }
@@ -99,13 +107,175 @@ test('Spotlight rejects invalid colors and layer messages before applying them',
   assert.equal(render(first, {id: 0, color: 'red'}), false);
 });
 
-test('English play labels and episode numbers', () => {
+test('English play labels, runtime formatting, and episode numbers', () => {
   assert.equal(playLabel({position: 0}), 'Play');
   assert.equal(playLabel({position: 3661}), 'Resume at 1:01:01');
   assert.equal(playLabel({position: 10, ended: true}), 'Play again');
   assert.equal(time(-3), '0:00');
+  assert.equal(formatRuntime(8040), '2h 14m');
+  assert.equal(formatRuntime(3600), '1h');
+  assert.equal(formatRuntime(2700), '45m');
+  assert.equal(formatRuntime(25), '1m');
+  assert.equal(formatRuntime(0), '');
+  assert.equal(remainingTime(0, 2535), '-42:15');
+  assert.equal(remainingTime(100, 120), '-0:20');
+  assert.equal(remainingTime(150, 120), '-0:00');
   assert.equal(episode({season: 0, episode: 3}), 'S00 · E03');
   assert.equal(episode({}), '');
+});
+
+test('spec pills and card badges format media specs gracefully when present or absent', () => {
+  assert.deepEqual(specPills({}), []);
+  assert.deepEqual(specPills({specs: null}), []);
+  // Exact Track 1 Probe.specs() payload shape
+  assert.deepEqual(specPills({
+    specs: {resolution: '4K', video: 'HEVC', audio: '5.1', duration: 8040},
+  }), ['4K', 'HEVC', '5.1', '2h 14m']);
+  assert.deepEqual(specPills({
+    specs: {resolution: '2160p', video_codec: 'h265', channels: 6, duration: 8040},
+  }), ['4K', 'HEVC', '5.1', '2h 14m']);
+  assert.deepEqual(specPills({
+    specs: {height: 1080, codec: 'avc1', audio: 'Stereo', runtime: '1h 48m'},
+  }), ['1080p', 'H.264', 'Stereo', '1h 48m']);
+  assert.deepEqual(specPills({specs: ['4K', 'HDR10', 'HEVC', '5.1', '4k']}), ['4K', 'HDR10', 'HEVC', '5.1']);
+
+  assert.deepEqual(cardBadge({position: 600, duration: 2040, ended: false}), {label: '24m left', tone: 'resume'});
+  assert.deepEqual(cardBadge({media_type: 'tv', count: 12, position: 0, ended: false}), {label: '12 ep.', tone: 'series'});
+  assert.deepEqual(cardBadge({media_type: 'movie', specs: {resolution: '4K'}}), {label: '4K', tone: 'spec'});
+  assert.equal(cardBadge({media_type: 'movie', position: 0}), null);
+});
+
+test('series episodes group into sorted seasons with watched counts and smart default', () => {
+  const episodes = [
+    {id: 'e3', season: 2, episode: 1, progress: null},
+    {id: 'e1', season: 1, episode: 1, progress: {ended: true}},
+    {id: 'e2', season: 1, episode: 2, progress: {position: 400, duration: 2400, ended: false}},
+  ];
+  const seasons = groupSeasons(episodes);
+  assert.equal(seasons.length, 2);
+  assert.equal(seasons[0].season, 1);
+  assert.equal(seasons[0].total, 2);
+  assert.equal(seasons[0].watched, 1);
+  assert.equal(seasons[1].season, 2);
+  assert.equal(seasons[1].total, 1);
+  assert.equal(seasons[1].watched, 0);
+  assert.equal(defaultSeason(seasons, {season: 2}), 2);
+  assert.equal(defaultSeason(seasons, {season: 9}), 1);
+  assert.deepEqual(groupSeasons([]), []);
+});
+
+test('skip markers and next-episode prompts trigger on intro, recap, credits, and final 20 seconds', () => {
+  const segments = {
+    recap: {start: 0, end: 30},
+    intro: {start: 40, end: 95},
+    outro: {start: 2300, end: 2400},
+  };
+  assert.deepEqual(resolveSkipMarker(12, segments), {kind: 'recap', label: 'Skip Recap', end: 30});
+  assert.deepEqual(resolveSkipMarker(60, segments), {kind: 'intro', label: 'Skip Intro', end: 95});
+  assert.deepEqual(resolveSkipMarker(2320, segments), {kind: 'credits', label: 'Skip Credits', end: 2400});
+  assert.equal(resolveSkipMarker(500, segments), null);
+
+  const next = {play_id: 'ep2', season: 1, episode: 2};
+  assert.equal(shouldShowNextEpisode(500, 2400, segments, next), false);
+  assert.equal(shouldShowNextEpisode(2310, 2400, segments, next), true);
+  assert.equal(shouldShowNextEpisode(2385, 2400, {}, next), true);
+  assert.equal(shouldShowNextEpisode(2370, 2400, {}, next), false);
+  assert.equal(shouldShowNextEpisode(2395, 2400, segments, null), false);
+});
+
+test('ambient 3D showcase stays under 8 KB, respects preferences and reduced motion', () => {
+  const bytes = Buffer.byteLength(read('web/tv/ambient.js'), 'utf8');
+  assert.ok(bytes < 8192, `ambient.js is ${bytes} bytes (must be < 8192)`);
+
+  const bag = new Map();
+  const storage = {getItem: k => bag.get(k) ?? null, setItem: (k, v) => bag.set(k, v)};
+  assert.equal(getAmbientPref(storage, false), true);
+  assert.equal(shouldRunAmbient(storage, false), true);
+  assert.equal(getAmbientPref(storage, true), false);
+  assert.equal(shouldRunAmbient(storage, true), false);
+  setAmbientPref(false, storage);
+  assert.equal(bag.get(AMBIENT_STORAGE_KEY), '0');
+  assert.equal(getAmbientPref(storage, false), false);
+  assert.equal(shouldRunAmbient(storage, false), false);
+  setAmbientPref(true, storage);
+  assert.equal(shouldRunAmbient(storage, false), true);
+  assert.equal(shouldRunAmbient(storage, true), false);
+
+  // Reduced motion mount returns a safe no-op controller without touching DOM.
+  const noop = mountAmbient({root: null, heroEl: null, reducedMotion: true});
+  noop.resume();
+  noop.pause();
+  noop.dispose();
+});
+
+test('ambient 3D showcase runs OffscreenCanvas blob worker and falls back cleanly to 2D canvas', t => {
+  // 1. Blob Worker + OffscreenCanvas path
+  const messages = [];
+  let createdBlob = '', revoked = '', terminated = false, rafCb = null;
+  class MockWorker {
+    constructor(url) { createdBlob = url; }
+    postMessage(msg) { messages.push(msg); }
+    terminate() { terminated = true; }
+  }
+  const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = () => 'blob:spectre-ambient-test';
+  URL.revokeObjectURL = url => { revoked = url; };
+  t.after(() => { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke; });
+
+  const classes = new Set();
+  let removed = false;
+  const root = {
+    appendChild() {},
+    classList: {add: c => classes.add(c), remove: c => classes.delete(c)},
+  };
+  const heroEl = {clientWidth: 1280, clientHeight: 720};
+  const canvas = {
+    style: {},
+    transferControlToOffscreen: () => ({width: 0, height: 0}),
+    remove() { removed = true; },
+  };
+  globals(t, {
+    Worker: MockWorker,
+    document: {createElement: () => canvas},
+    requestAnimationFrame: fn => { rafCb = fn; return 1; },
+    cancelAnimationFrame() {},
+  });
+  const ctrl = mountAmbient({root, heroEl, isTV: true});
+  assert.equal(createdBlob, 'blob:spectre-ambient-test');
+  assert.equal(messages[0][0], 0);
+  ctrl.resume();
+  assert.ok(classes.has('visible'));
+  ctrl.setFocus(.4, -.3);
+  ctrl.dispose();
+  assert.equal(terminated, true);
+  assert.equal(revoked, 'blob:spectre-ambient-test');
+  assert.equal(removed, true);
+  assert.ok(!classes.has('visible'));
+
+  // 2. Direct 2D canvas fallback renders without errors
+  let draws = 0;
+  const gradStub = {addColorStop() {}};
+  const ctx2d = {
+    clearRect() {}, fillRect() { draws++; }, beginPath() {}, moveTo() {}, lineTo() {},
+    closePath() {}, fill() { draws++; }, arc() {},
+    createRadialGradient: () => gradStub,
+    createLinearGradient: () => gradStub,
+  };
+  const fallbackCanvas = {style: {}, getContext: () => ctx2d, remove() {}};
+  globals(t, {
+    Worker: undefined,
+    document: {createElement: () => fallbackCanvas},
+    requestAnimationFrame: fn => { rafCb = fn; return 2; },
+    cancelAnimationFrame() {},
+  });
+  const fallback = mountAmbient({root, heroEl, isTV: false});
+  assert.ok(draws > 0);
+  const before = draws;
+  fallback.resume();
+  rafCb?.(100);
+  assert.ok(draws > before);
+  fallback.pause();
+  fallback.dispose();
 });
 
 test('remote focus stays in rows and respects boundaries', () => {

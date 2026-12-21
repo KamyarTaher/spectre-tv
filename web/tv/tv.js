@@ -1,4 +1,10 @@
-import {api, button, byId, controls, element, episode, icon, isTV, moveFocus, playLabel, time} from './ui.js';
+import {
+  api, button, byId, cardBadge, controls, defaultSeason, element, episode,
+  groupSeasons, icon, isTV, moveFocus, playLabel, specPills, time,
+} from './ui.js';
+import {
+  getAmbientPref, mountAmbient, prefersReducedMotion, setAmbientPref, shouldRunAmbient,
+} from './ambient.js';
 import {createPlayer} from './player.js';
 
 const main = byId('main'), detail = byId('detail');
@@ -28,10 +34,10 @@ function disposeScene() {
 
 function activity() {
   if (document.hidden || asleep || player.active) scene?.pause();
-  else scene?.resume(data.config.prefs.spotlight_sound);
+  else scene?.resume(data?.config?.prefs?.spotlight_sound);
 }
 
-async function spotlight(hero, item, actions, surface) {
+async function spotlight(heroEl, item, actions, surface) {
   const manifest = data.spotlight;
   if (!manifest || manifest.tmdb_id !== item.tmdb_id || manifest.media_type !== item.media_type) return;
   const generation = ++sceneRevision;
@@ -39,16 +45,16 @@ async function spotlight(hero, item, actions, surface) {
   const over = element('div', 'scene over');
   stage.setAttribute('aria-hidden', 'true');
   over.setAttribute('aria-hidden', 'true');
-  hero.append(stage, over);
+  heroEl.append(stage, over);
   const mute = button('Sound on', () => scene?.setMuted(mute.getAttribute('aria-pressed') === 'true'));
   mute.id = surface === 'home' ? 'hero-spotlight-mute' : 'detail-spotlight-mute';
   if (manifest.audio && data.config.prefs.spotlight_sound) actions.append(mute);
   try {
     const {mount} = await import('./spotlights/runtime.js');
-    if (generation !== sceneRevision || !hero.isConnected) return;
+    if (generation !== sceneRevision || !heroEl.isConnected) return;
     scene = mount({
-      root: stage, overRoot: over, heroEl: hero, surface, item, manifest, isTV: isTV(),
-      isMobile: innerWidth <= 760, reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      root: stage, overRoot: over, heroEl, surface, item, manifest, isTV: isTV(),
+      isMobile: innerWidth <= 760, reducedMotion: prefersReducedMotion(),
       autoplay: false, onMute(muted) {
         mute.setAttribute('aria-pressed', String(!muted));
         mute.textContent = muted ? 'Sound on' : 'Mute';
@@ -59,6 +65,23 @@ async function spotlight(hero, item, actions, surface) {
     stage.remove();
     over.remove();
     mute.remove();
+  }
+}
+
+function ambientHero(heroEl) {
+  if (!shouldRunAmbient()) return;
+  const stage = element('div', 'scene ambient');
+  stage.setAttribute?.('aria-hidden', 'true');
+  heroEl.append(stage);
+  try {
+    scene = mountAmbient({
+      root: stage, heroEl, isTV: isTV(),
+      isMobile: typeof innerWidth === 'number' && innerWidth <= 760,
+      reducedMotion: prefersReducedMotion(),
+    });
+    activity();
+  } catch (_) {
+    stage.remove?.();
   }
 }
 
@@ -106,6 +129,18 @@ function watchButton(item) {
   return node;
 }
 
+function renderSpecPills(item) {
+  const pills = specPills(item);
+  if (!pills.length) return null;
+  const row = element('div', 'specs');
+  row.setAttribute?.('aria-label', 'Media specifications');
+  for (const label of pills) {
+    const accent = /^(?:4K|8K|HDR|DV|Dolby)/i.test(label);
+    row.append(element('span', accent ? 'spec-pill accent' : 'spec-pill', label));
+  }
+  return row;
+}
+
 function hero(item, isDetail = false) {
   const section = element('section', 'hero');
   const copy = element('div', 'copy');
@@ -116,6 +151,8 @@ function hero(item, isDetail = false) {
   const tagline = featured ? data.spotlight.kicker : kind;
   const info = [tagline, item.year, episode(item), item.ended && 'Watched'].filter(Boolean).join('  ·  ');
   copy.append(element('p', 'kicker', info), element('h1', '', item.title));
+  const specs = renderSpecPills(item);
+  if (specs) copy.append(specs);
   if (item.overview) copy.append(element('p', 'summary', item.overview));
   actions.append(button(playLabel(item), () => play(item), 'primary', 'play'));
   if (!isDetail) actions.append(button('Details', () => openDetail(item.id), '', 'info'));
@@ -124,16 +161,17 @@ function hero(item, isDetail = false) {
   copy.append(actions);
   section.append(artwork(item, true), copy);
   if (featured) void spotlight(section, item, actions, isDetail ? 'detail' : 'home');
+  else if (!isDetail) ambientHero(section);
   return section;
 }
 
-function marker(card, item) {
+function marker(cardNode, item) {
   if (!item.position || !item.duration || item.ended) return;
   const progress = element('span', 'progress');
   const bar = element('span');
   bar.style.transform = 'scaleX(' + Math.min(1, item.position / item.duration) + ')';
   progress.append(bar);
-  card.append(progress);
+  cardNode.append(progress);
 }
 
 function card(item) {
@@ -141,8 +179,11 @@ function card(item) {
   node.dataset.id = item.id;
   const art = element('span', 'art');
   art.append(artwork(item));
+  const badge = cardBadge(item);
+  if (badge) art.append(element('span', 'card-badge ' + badge.tone, badge.label));
   marker(art, item);
-  const label = item.ended ? 'Watched' : item.position ? time(item.duration - item.position) + ' left' : '';
+  const label = item.ended ? 'Watched'
+    : (item.position && badge?.tone !== 'resume' ? time(item.duration - item.position) + ' left' : '');
   const info = [item.year, episode(item), label].filter(Boolean).join('  ·  ');
   node.append(art, element('strong', '', item.title), element('span', 'meta', info));
   return node;
@@ -167,6 +208,91 @@ function closeDetail() {
   previousFocus?.focus({preventScroll: true});
 }
 
+function buildEpisodeItem(series, allEpisodes, index) {
+  const ep = allEpisodes[index];
+  const progress = ep.progress || {};
+  const next = index + 1 < allEpisodes.length
+    ? buildEpisodeItem(series, allEpisodes, index + 1)
+    : null;
+  return {
+    ...series, ...ep, id: series.id, play_id: ep.id,
+    position: progress.ended ? 0 : (progress.position || 0),
+    next_episode: next,
+  };
+}
+
+function seriesEpisodes(item) {
+  const seasons = groupSeasons(item.episodes);
+  if (!seasons.length) return null;
+  const allEpisodes = seasons.flatMap(s => s.episodes);
+  const indexById = new Map();
+  allEpisodes.forEach((ep, i) => indexById.set(ep.id, i));
+  const section = element('section', 'series-episodes');
+  const bar = element('div', 'seasons-bar');
+  const heading = element('h2', '', '');
+  const summary = element('span', 'season-count', '');
+  bar.append(heading, summary);
+  section.append(bar);
+
+  let pills = null;
+  const pillMap = new Map();
+  let selected = defaultSeason(seasons, item);
+
+  const list = element('div', 'episodes');
+  function renderSeason(seasonNum) {
+    selected = seasonNum;
+    const group = seasons.find(s => s.season === seasonNum) || seasons[0];
+    heading.textContent = 'Season ' + group.season;
+    summary.textContent = group.watched
+      ? `${group.watched} / ${group.total} watched`
+      : `${group.total} episode${group.total === 1 ? '' : 's'}`;
+    for (const [num, node] of pillMap) {
+      const active = num === group.season;
+      node.classList.toggle('active', active);
+      node.setAttribute('aria-selected', String(active));
+    }
+    const nodes = group.episodes.map(ep => {
+      const progress = ep.progress || {};
+      const watched = Boolean(progress.ended);
+      const subtitle = watched ? 'Play again'
+        : progress.position ? 'Resume at ' + time(progress.position) : 'Play';
+      const control = button('', () => play(buildEpisodeItem(item, allEpisodes, indexById.get(ep.id))),
+        watched ? 'episode watched' : 'episode');
+      const head = element('span', 'episode-head');
+      const label = element('span', 'episode-label');
+      label.append(icon(watched ? 'check' : 'play'), 'Episode ' + ep.episode);
+      head.append(label);
+      if (watched) {
+        const mark = element('span', 'watched-mark');
+        mark.append(icon('check'), 'Watched');
+        head.append(mark);
+      }
+      control.append(head);
+      if (ep.title) control.append(element('span', 'episode-title', ep.title));
+      control.append(element('span', 'meta', subtitle));
+      marker(control, progress);
+      return control;
+    });
+    list.replaceChildren(...nodes);
+  }
+
+  if (seasons.length > 1) {
+    pills = element('div', 'season-pills');
+    pills.setAttribute('role', 'tablist');
+    pills.setAttribute('aria-label', 'Seasons');
+    for (const s of seasons) {
+      const pill = button('Season ' + s.season, () => renderSeason(s.season), 'season-pill');
+      pill.setAttribute('role', 'tab');
+      pillMap.set(s.season, pill);
+      pills.append(pill);
+    }
+    section.append(pills);
+  }
+  section.append(list);
+  renderSeason(selected);
+  return section;
+}
+
 async function openDetail(id) {
   const version = ++revision;
   try {
@@ -178,24 +304,8 @@ async function openDetail(id) {
     document.querySelector('header').setAttribute('inert', '');
     const back = button('Back', () => refresh(true), 'close', 'back');
     detail.replaceChildren(back, hero(item, true));
-    if (item.episodes) {
-      let season, list;
-      for (const ep of item.episodes) {
-        if (ep.season !== season) {
-          season = ep.season;
-          list = element('div', 'episodes');
-          detail.append(element('h2', '', 'Season ' + season), list);
-        }
-        const progress = ep.progress || {};
-        const subtitle = progress.ended ? 'Watched' : progress.position ? 'Resume at ' + time(progress.position) : 'Play';
-        const control = button('Episode ' + ep.episode, () => play({
-          ...item, ...ep, id: item.id, play_id: ep.id, position: progress.ended ? 0 : (progress.position || 0),
-        }), 'episode', 'play');
-        control.append(element('span', 'meta', subtitle));
-        marker(control, progress);
-        list.append(control);
-      }
-    }
+    const episodesBlock = seriesEpisodes(item);
+    if (episodesBlock) detail.append(episodesBlock);
     detail.hidden = false;
     detail.scrollTop = 0;
     focusFirst(detail.querySelector('.actions'));
@@ -209,6 +319,26 @@ function empty(title, text, action) {
   mark.alt = '';
   node.append(mark, element('h1', '', title), element('p', '', text));
   if (action) node.append(action);
+  return node;
+}
+
+function emptyLibrary() {
+  const node = empty(
+    'Your library is empty',
+    'Add video files to your Movies or Series folders, then scan your library.',
+    null,
+  );
+  const tree = element('div', 'onboarding-tree');
+  tree.append(
+    element('p', 'onboarding-label', 'Expected folder structure'),
+    element('pre', 'onboarding-code',
+      'media/\n' +
+      '  Movies/\n' +
+      '    Example Film (2024)/Example Film (2024).mkv\n' +
+      '  Series/\n' +
+      '    Example Show (2024)/Season 01/Example Show S01E01.mkv'),
+  );
+  node.append(tree, button('Scan library', scan, 'primary'));
   return node;
 }
 
@@ -227,26 +357,53 @@ function settings() {
     try {
       const result = await api('config', {spotlight_sound: !prefs.spotlight_sound});
       prefs.spotlight_sound = result.prefs.spotlight_sound;
-      update();
+      updateAudio();
     } catch (error) { toast(error.message); }
   });
-  function update() {
+  function updateAudio() {
     audio.textContent = 'Spotlight sound ' + (prefs.spotlight_sound ? 'on' : 'off');
     audio.setAttribute('aria-pressed', String(prefs.spotlight_sound));
   }
-  update();
-  panel.append(element('h1', '', 'Settings'), element('h2', '', 'Library'),
+  updateAudio();
+
+  let ambientOn = getAmbientPref();
+  const ambientToggle = button('', () => {
+    ambientOn = !ambientOn;
+    setAmbientPref(ambientOn);
+    updateAmbient();
+    toast('Ambient hero motion ' + (ambientOn ? 'enabled' : 'disabled'));
+  });
+  function updateAmbient() {
+    ambientToggle.textContent = 'Ambient hero motion: ' + (ambientOn ? 'on' : 'off');
+    ambientToggle.setAttribute('aria-pressed', String(ambientOn));
+  }
+  updateAmbient();
+
+  const playbackActions = element('div', 'settings-actions');
+  playbackActions.append(audio, ambientToggle);
+
+  panel.append(
+    element('h1', '', 'Settings'),
+    element('h2', '', 'Library'),
     element('p', '', data.count + (data.count === 1 ? ' title' : ' titles') + ' in this household'),
-    button('Scan library', scan), element('h2', '', 'Playback'), audio,
+    button('Scan library', scan),
+    element('h2', '', 'Playback'),
+    playbackActions,
+    ...(prefersReducedMotion()
+      ? [element('small', '', 'Ambient hero motion is paused while Reduce Motion is enabled.')]
+      : []),
     element('p', '', vaapi ? 'Intel VAAPI enabled' : 'Software transcoding'),
-    element('h2', '', 'Metadata & Credits'), element('p', '', tmdb ? 'TMDB enabled' : 'Using filenames and local video frames'),
-    element('small', '', 'This product uses the TMDB API but is not endorsed or certified by TMDB.'));
+    element('h2', '', 'Metadata & Credits'),
+    element('p', '', tmdb ? 'TMDB enabled' : 'Using filenames and local video frames'),
+    element('small', '', 'This product uses the TMDB API but is not endorsed or certified by TMDB.'),
+  );
   if (window.spectreMac) panel.append(button('Change Server', () => window.spectreMac.switchServer()));
   return panel;
 }
 
 function search() {
   const panel = element('section', 'search');
+  const header = element('div', 'search-header');
   const input = document.createElement('input');
   input.type = 'search';
   input.placeholder = 'Search movies and series...';
@@ -254,6 +411,17 @@ function search() {
   input.autocomplete = 'off';
   input.maxLength = 200;
   input.value = query;
+
+  const meta = element('div', 'search-meta');
+  const countPill = element('span', 'count-pill', '');
+  countPill.setAttribute('aria-live', 'polite');
+  countPill.hidden = true;
+  const hint = element('span', 'kbd-hint');
+  hint.setAttribute('aria-hidden', 'true');
+  hint.append(element('kbd', 'kbd', '/'), ' to search');
+  meta.append(countPill, hint);
+  header.append(input, meta);
+
   const results = element('div');
   results.setAttribute('aria-live', 'polite');
   let timer, request;
@@ -261,12 +429,20 @@ function search() {
     request?.abort();
     request = new AbortController();
     const {signal} = request;
-    if (!query.trim()) return results.replaceChildren();
+    if (!query.trim()) {
+      countPill.hidden = true;
+      countPill.textContent = '';
+      return results.replaceChildren();
+    }
     try {
       const {results: items} = await api('search?q=' + encodeURIComponent(query), undefined, signal);
-      if (!signal.aborted) results.replaceChildren(items.length
-        ? shelf({id: 'results', title: 'Results', items}, true)
-        : element('p', 'no-results', 'No titles found.'));
+      if (!signal.aborted) {
+        countPill.textContent = `${items.length} result${items.length === 1 ? '' : 's'}`;
+        countPill.hidden = false;
+        results.replaceChildren(items.length
+          ? shelf({id: 'results', title: 'Results', items}, true)
+          : element('p', 'no-results', 'No titles found.'));
+      }
     } catch (error) {
       if (!signal.aborted) toast(error.message);
     }
@@ -283,7 +459,7 @@ function search() {
       focusFirst(results);
     }
   };
-  panel.append(input, results);
+  panel.append(header, results);
   void run();
   return panel;
 }
@@ -298,8 +474,7 @@ function render() {
   if (tab === 'settings') return main.append(settings());
   if (tab === 'search') return main.append(search());
   if (!data.count) {
-    main.append(empty('Your library is empty', 'Add videos to Movies or Series, then scan your library.',
-                      button('Scan library', scan, 'primary')));
+    main.append(emptyLibrary());
     return;
   }
   const rows = data.rows.filter(row => row.items.length);
@@ -350,7 +525,9 @@ async function refresh(restore = false) {
     }
     if (restore) main.scrollTop = offset;
     // Older TV engines without CSS.escape can still restore ordinary catalog IDs.
-    const escaped = target && (window.CSS?.escape ? CSS.escape(target) : /^[\w-]+$/.test(target) && target);
+    const escaped = target && (typeof window.CSS?.escape === 'function'
+      ? window.CSS.escape(target)
+      : /^[\w-]+$/.test(target) && target);
     const selector = escaped && `[data-id="${escaped}"]`;
     const restored = /** @type {HTMLElement} */ (selector && (byId(row)?.querySelector(selector) || main.querySelector(selector)));
     if (restored) {
@@ -373,6 +550,16 @@ for (const [name, node] of tabs) {
   node.prepend(icon(name === 'watchlist' ? 'mylist' : name));
   node.addEventListener('click', () => switchTab(name));
 }
+
+document.addEventListener('focusin', event => {
+  if (!scene?.setFocus || player.active || !detail.hidden) return;
+  const node = /** @type {HTMLElement} */ (event.target);
+  const rect = node?.getBoundingClientRect?.();
+  if (!rect || !innerWidth || !innerHeight) return;
+  const nx = Math.max(-1, Math.min(1, ((rect.left + rect.width / 2) / innerWidth) * 2 - 1));
+  const ny = Math.max(-1, Math.min(1, ((rect.top + rect.height / 2) / innerHeight) * 2 - 1));
+  scene.setFocus(nx, ny);
+});
 
 document.addEventListener('keydown', event => {
   if (player.active) return player.key(event);

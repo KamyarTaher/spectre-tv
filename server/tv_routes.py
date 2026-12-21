@@ -3,7 +3,7 @@
 import subprocess
 import threading
 
-from flask import Blueprint, Response, abort, request
+from flask import Blueprint, Response, abort, current_app, request
 
 from . import tv_spotlights
 from .tv_stream_media import preview
@@ -59,7 +59,10 @@ def routes(settings, library):
 
     @bp.get("/detail/<key>")
     def detail(key):
-        return dict(ok=True, item=library.cards(key)[0])
+        item = library.cards(key)[0]
+        if "specs" not in item:
+            current_app.extensions["streams"].preprobe(item["play_id"])
+        return dict(ok=True, item=item)
 
     @bp.get("/frame/<key>")
     def frame(key):

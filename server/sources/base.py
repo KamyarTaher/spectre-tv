@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Literal
 
 
+def file_identity(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 @dataclass(frozen=True)
 class Entry:
     """A stable source key identifies one playable movie or episode.
@@ -23,6 +27,7 @@ class Entry:
     episode: int = 0
     tmdb_id: int | None = None
     modified: float = 0
+    identity: tuple[int, int, int, int] | None = None
 
 
 class Source(ABC):

@@ -15,6 +15,11 @@ final class SpectreBridge: NSObject, WKScriptMessageHandler {
     static let handlerName = "spectreMac"
     weak var delegate: BridgeDelegate?
 
+    // Foundation and WebKit can disagree about the brackets around IPv6 literals.
+    static func normalizedHost(_ host: String) -> String {
+        host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    }
+
     static func userScript(insetTop: Int, insetLeft: Int, fullscreen: Bool) -> WKUserScript {
         let js = """
         (function () {
@@ -106,7 +111,7 @@ final class SpectreBridge: NSObject, WKScriptMessageHandler {
         let sec = message.frameInfo.securityOrigin
         let secPort = sec.port == 0 ? (sec.protocol == "https" ? 443 : 80) : sec.port
         guard sec.protocol.lowercased() == trusted.scheme,
-              sec.host.lowercased() == trusted.host,
+              Self.normalizedHost(sec.host) == trusted.host,
               secPort == trusted.port else {
             return
         }

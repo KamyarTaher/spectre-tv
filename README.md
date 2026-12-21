@@ -4,6 +4,11 @@ Spectre TV plays a local movie and series library in a browser, an LG webOS laun
 
 The catalog works offline with filenames and frames from your videos. An optional TMDB key adds artwork and summaries. The repository contains no movies or ready-made Spotlight scenes.
 
+![Spectre TV Home with ambient 3D hero stage and media spec badges](docs/screenshots/home.webp)
+![Spectre TV Cinema Player with chapter Skip Intro and keyboard shortcuts](docs/screenshots/player.webp)
+
+*Screenshots show a local demo library featuring an excerpt of [Tears of Steel](https://mango.blender.org/about/) © Blender Foundation ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)) alongside generated gradient test clips.*
+
 ## Quick start
 
 Organize your files under a common directory. The default is `./media`.
@@ -74,11 +79,11 @@ Compose passes through `TMDB_API_KEY` and `SPECTRE_SCAN_INTERVAL` and uses `SPEC
 
 ## Playback
 
-Compatible H.264 MP4 files play directly with HTTP byte ranges. Indexed H.264 Matroska files can be remuxed into HLS without re-encoding the video. The server reads Matroska cues, builds a keyframe-aligned playlist and can restart FFmpeg at a distant cut on a seek. Compatible HEVC clients can request fragmented MP4. Other files use H.264 transcoding up to 1080p. Seek time depends on the index, keyframe spacing, storage and decoder.
+Compatible H.264 MP4 files play directly with HTTP byte ranges. Indexed H.264 Matroska files can be remuxed into HLS without re-encoding the video. The server reads Matroska cues, caches probe and cue metadata in SQLite (invalidated automatically when a file changes), pre-probes titles in the background when you open Details, builds a keyframe-aligned playlist and restarts FFmpeg at a distant cut on seek. Compatible HEVC clients can request fragmented MP4. Other files use H.264 transcoding up to 1080p. Seek time depends on the index, keyframe spacing, storage and decoder.
 
 Software transcoding is the default. For Intel VAAPI on Linux, set `SPECTRE_VAAPI_DEVICE=/dev/dri/renderD128` and grant the service access to that device. In Compose, enable the commented device, render group and environment entries, then set `RENDER_GID=$(stat -c %g /dev/dri/renderD128)` in the environment. The image includes the Intel media driver on amd64. If hardware encoding fails, unset the device and restart.
 
-The TV UI supports pointer input, arrow keys, Enter and Escape or Back. Press `/` to search. During playback, Space toggles play and pause. Use the timeline or the ten-second buttons to seek. Audio selection appears when more than one track is present.
+The TV UI supports pointer input, arrow keys, Enter and Escape or Back. Press `/` to search. Series details group episodes by season tabs with watched markers. During playback, Space toggles play and pause, `←`/`→` seek ten seconds, `F` toggles fullscreen, and Matroska chapters surface **Skip Intro / Recap / Credits** and **Next Episode** prompts automatically. Audio selection appears when more than one track is present.
 
 ## Launchers
 
@@ -119,9 +124,11 @@ main(source=SingleMovie(Path(sys.argv[1])))
 
 See [LocalFolderSource](server/sources/local.py) for folder traversal, containment checks and episode parsing.
 
-## 3D Spotlights
+## 3D Spotlights & Ambient Hero Stage
 
-The Home and Details views can load a scheduled scene for a matching local title. A module worker draws on OffscreenCanvas or updates decorative layers. The UI owns timing, audio and input. It falls back to static art when motion is reduced or unsupported.
+Out of the box, the Home hero runs a lightweight procedural 3D `OffscreenCanvas` ambient stage (aurora ribbons and parallax bokeh in a dedicated worker, with a 2D fallback). It pauses automatically when hidden, during playback, or under `prefers-reduced-motion`, can be toggled under **Settings → Playback**, and yields whenever a scheduled Spotlight is active.
+
+The Home and Details views can also load a scheduled scene for a matching local title. A module worker draws on OffscreenCanvas or updates decorative layers. The UI owns timing, audio and input. It falls back to static art when motion is reduced or unsupported.
 
 The [registry](web/tv/spotlights/registry.json) starts empty. To author a scene, install the development dependencies below, then run `python scripts/spotlight.py new --help`. Replace the draft in `scene.js`, style it in `scene.css` and set `enabled` in its manifest. The [scene types](web/tv/types.d.ts) document the worker API. Optional audio can be prepared from your own file with `python scripts/spotlight.py audio SLUG --source PATH`.
 

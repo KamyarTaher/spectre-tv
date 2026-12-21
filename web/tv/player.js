@@ -1,9 +1,29 @@
 /* Persistent video surface. Native HLS on TV and WebKit, local HLS.js on Chromium. */
-import {api, byId, controls, episode, isTV, moveFocus, time} from './ui.js';
+import {
+  api, byId, controls, episode, icon, isTV, moveFocus,
+  remainingTime, resolveSkipMarker, shouldShowNextEpisode, time,
+} from './ui.js';
 
 export function nativeHls(video) {
   if (!isTV() && window.MediaSource && /Chrome|Chromium|Edg\//.test(navigator.userAgent)) return false;
   return !!(video.canPlayType('application/vnd.apple.mpegurl') || video.canPlayType('application/x-mpegURL'));
+}
+
+function nextPlayable(current) {
+  const next = current?.play?.next_episode || current?.item?.next_episode;
+  if (!next || typeof next !== 'object') return null;
+  const playId = next.play_id || next.id;
+  if (!playId) return null;
+  return {
+    ...current.item,
+    ...next,
+    id: next.series_id || current.item.id,
+    play_id: playId,
+    title: next.title || current.item.title,
+    position: 0,
+    ended: false,
+    next_episode: next.next_episode || null,
+  };
 }
 
 export function createPlayer(onClose) {
@@ -11,7 +31,9 @@ export function createPlayer(onClose) {
   const video = /** @type {HTMLVideoElement} */ (byId('screen'));
   const scrub = /** @type {HTMLInputElement} */ (byId('scrub'));
   const audio = /** @type {HTMLSelectElement} */ (byId('audio'));
-  const toggle = byId('toggle'), status = byId('status'), skip = byId('skip');
+  const toggle = byId('toggle'), status = byId('status');
+  const skip = byId('skip'), nextEp = byId('next-ep');
+  const full = byId('full');
   let current, idle, preview, seekTimer, generation = 0;
 
   function message(text = '') {
@@ -40,19 +62,38 @@ export function createPlayer(onClose) {
     return Math.min(duration, preview ?? (current.ready ? video.currentTime + t0 : start));
   }
 
+  function toggleFullscreen() {
+    if (window.spectreMac) window.spectreMac.toggleFullscreen();
+    else if (document.fullscreenElement) void document.exitFullscreen();
+    else void root.requestFullscreen();
+  }
+
   function draw() {
     if (!current?.play) return;
     const pos = position(), {duration, segments} = current.play;
     scrub.max = String(duration);
     scrub.value = String(pos);
     byId('elapsed').textContent = time(pos);
+    byId('remaining').textContent = remainingTime(pos, duration);
     byId('duration').textContent = time(duration);
     scrub.setAttribute('aria-valuetext', time(pos) + ' of ' + time(duration));
-    const marker = ['intro', 'recap'].find(k => segments[k] && segments[k].start <= pos && pos < segments[k].end);
+
+    const marker = resolveSkipMarker(pos, segments);
     skip.hidden = !marker;
     if (marker) {
-      skip.textContent = 'Skip ' + marker;
-      skip.onclick = () => seek(segments[marker].end);
+      skip.textContent = marker.label;
+      skip.onclick = () => seek(marker.end);
+    }
+
+    const next = nextPlayable(current);
+    const showNext = shouldShowNextEpisode(pos, duration, segments, next);
+    nextEp.hidden = !showNext;
+    if (showNext) {
+      const tag = episode(next);
+      const label = tag ? 'Next Episode · ' + tag : 'Next Episode';
+      if (typeof nextEp.replaceChildren === 'function') nextEp.replaceChildren(icon('next'), label);
+      else nextEp.textContent = label;
+      nextEp.onclick = () => void playNext();
     }
   }
 
@@ -74,6 +115,25 @@ export function createPlayer(onClose) {
     video.load();
   }
 
+  async function playNext() {
+    const next = nextPlayable(current);
+    if (!current || !next) return;
+    const state = current;
+    const token = ++generation;
+    clearTimeout(seekTimer);
+    clearInterval(state.heartbeat);
+    clearTimeout(idle);
+    preview = null;
+    skip.hidden = nextEp.hidden = true;
+    message('Starting next episode…');
+    const saved = save(true);
+    detach();
+    current = null;
+    await Promise.all([saved, state.play && api(`stream/${state.play.sid}/stop`, {}).catch(() => {})]);
+    if (token !== generation || root.hidden) return;
+    open(next);
+  }
+
   async function close(ended = false, refresh = true) {
     if (!current) return;
     const state = current;
@@ -82,6 +142,7 @@ export function createPlayer(onClose) {
     clearInterval(state.heartbeat);
     clearTimeout(idle);
     preview = null;
+    skip.hidden = nextEp.hidden = true;
     const saved = save(ended);
     detach();
     current = null;
@@ -211,6 +272,9 @@ export function createPlayer(onClose) {
       void close();
     } else if (event.target === audio) {
       return;
+    } else if ((key === 'f' || key === 'F') && !full.hidden) {
+      event.preventDefault();
+      toggleFullscreen();
     } else if (key === ' ' || key === 'MediaPlayPause' || (key === 'Enter' && wasQuiet)) {
       event.preventDefault();
       togglePlayback();
@@ -231,6 +295,26 @@ export function createPlayer(onClose) {
     }
   }
 
+  function open(item) {
+    if (current) return;
+    current = {item, heartbeat: 0};
+    byId('app').hidden = true;
+    root.hidden = false;
+    audio.hidden = skip.hidden = nextEp.hidden = true;
+    byId('elapsed').textContent = byId('duration').textContent = '0:00';
+    byId('remaining').textContent = '-0:00';
+    scrub.value = '0';
+    byId('playing').textContent = [item.title, episode(item)].filter(Boolean).join('  ·  ');
+    toggle.focus();
+    wake();
+    current.heartbeat = setInterval(() => {
+      if (!current?.play) return;
+      void api(`stream/${current.play.sid}/beat`, {}).catch(() => message('Lost contact with the server.'));
+      void save();
+    }, 10000);
+    void select(item.position || 0);
+  }
+
   byId('back').onclick = () => void close();
   byId('rewind').onclick = () => step(-10);
   byId('forward').onclick = () => step(10);
@@ -239,13 +323,8 @@ export function createPlayer(onClose) {
   audio.onchange = () => void select(position(), 'auto', Number(audio.value));
   scrub.oninput = () => { preview = Number(scrub.value); draw(); };
   scrub.onchange = () => seek(Number(scrub.value));
-  const full = byId('full');
   full.hidden = !window.spectreMac && !document.fullscreenEnabled;
-  full.onclick = () => {
-    if (window.spectreMac) window.spectreMac.toggleFullscreen();
-    else if (document.fullscreenElement) void document.exitFullscreen();
-    else void root.requestFullscreen();
-  };
+  full.onclick = toggleFullscreen;
   root.onpointermove = root.onpointerdown = wake;
   video.ontimeupdate = draw;
   video.onloadedmetadata = () => {
@@ -273,23 +352,6 @@ export function createPlayer(onClose) {
   return {
     get active() { return !!current; },
     key,
-    open(item) {
-      if (current) return;
-      current = {item, heartbeat: 0};
-      byId('app').hidden = true;
-      root.hidden = false;
-      audio.hidden = skip.hidden = true;
-      byId('elapsed').textContent = byId('duration').textContent = '0:00';
-      scrub.value = '0';
-      byId('playing').textContent = [item.title, episode(item)].filter(Boolean).join('  ·  ');
-      toggle.focus();
-      wake();
-      current.heartbeat = setInterval(() => {
-        if (!current?.play) return;
-        void api(`stream/${current.play.sid}/beat`, {}).catch(() => message('Lost contact with the server.'));
-        void save();
-      }, 10000);
-      void select(item.position || 0);
-    },
+    open,
   };
 }

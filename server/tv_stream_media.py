@@ -1,6 +1,7 @@
 """Bounded probe, Matroska random access and FFmpeg output planning."""
 
 from bisect import bisect_right
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache
 import io
@@ -11,11 +12,14 @@ from pathlib import Path
 import re
 import selectors
 import signal
+import sqlite3
 import subprocess
 import time
 
-from .tv_segments import chapters
+from .sources.base import file_identity
+from .tv_segments import chapters, window
 
+PROBE_VERSION = 1
 MAX_PROBE_BYTES = 4 * 1024**2
 MAX_EBML_ELEMENTS = 250_000
 PROBE_ENTRIES = (
@@ -279,13 +283,89 @@ class Probe:
     cues: tuple
     markers: dict
 
+    @property
+    def default_audio(self):
+        return next((a for a in self.audio if a["default"]), self.audio[0] if self.audio else None)
 
-def probe(path: Path, ffprobe="ffprobe"):
-    info = path.stat()
-    return _inspect(path, ffprobe, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+    def specs(self):
+        width, height = self.video.get("width", 0), self.video.get("height", 0)
+        resolution = f"{height}p" if height else ""
+        for w, h, label in ((7680, 4320, "8K"), (3840, 2160, "4K"), (2560, 1440, "1440p"),
+                            (1920, 1080, "1080p"), (1280, 720, "720p")):
+            if width >= w or height >= h:
+                resolution = label
+                break
+        codec = self.video.get("codec_name") or ""
+        channels = (self.default_audio or {}).get("channels", 0)
+        return dict(resolution=resolution, video={"hevc": "HEVC", "h264": "H.264"}.get(codec, codec.upper()),
+                    audio={6: "5.1", 8: "7.1"}.get(channels, f"{channels}.0" if channels else ""),
+                    duration=int(self.duration))
+
+
+def probe_key(identity):
+    return ":".join(map(str, (PROBE_VERSION, *identity)))
+
+
+def _decode_probe(value, size):
+    """Treat persisted metadata as untrusted, including offsets and FFmpeg stream indices."""
+    data = json.loads(value)
+    if not isinstance(data["cues"], list) or len(data["cues"]) > 100_000:
+        raise ValueError("Invalid Cues")
+    data["cues"] = tuple((stamp, offset) for stamp, offset in data["cues"])
+    info = Probe(**data)
+    video = info.video
+    if (type(info.duration) not in (float, int) or not 0 < info.duration <= 86400
+            or not isinstance(video, dict) or not isinstance(video.get("codec_name"), str)
+            or not all(type(video.get(k, 0)) is int and 0 <= video.get(k, 0) <= 2**31 - 1
+                       for k in ("width", "height", "extradata_size"))
+            or not isinstance(video.get("side_data_list", []), list)
+            or not all(isinstance(d, dict) and isinstance(d.get("side_data_type", ""), str)
+                       for d in video.get("side_data_list", []))
+            or not isinstance(info.audio, list) or not isinstance(info.markers, dict)):
+        raise ValueError("Invalid probe")
+    for index, track in enumerate(info.audio):
+        if (not isinstance(track, dict) or set(track) != {"i", "label", "codec", "channels", "default"}
+                or type(track["i"]) is not int or track["i"] != index or not isinstance(track["label"], str)
+                or (track["codec"] is not None and not isinstance(track["codec"], str))
+                or type(track["channels"]) is not int or track["channels"] < 0
+                or type(track["default"]) is not bool):
+            raise ValueError("Invalid audio")
+    last, previous = -1, 0
+    for stamp, offset in info.cues:
+        if (type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp < 0 or stamp <= last
+                or type(offset) is not int or not previous <= offset < size):
+            raise ValueError("Invalid Cues")
+        last, previous = stamp, offset
+    for kind, marker in info.markers.items():
+        if kind not in ("intro", "recap", "outro") or window(**marker, duration=info.duration) != marker:
+            raise ValueError("Invalid chapter")
+    return info
+
+
+def probe(path: Path, ffprobe="ffprobe", db=None):
+    identity = file_identity(path.stat())
+    if db is None:
+        return _memory_probe(path, ffprobe, identity)
+    key = probe_key(identity)
+    with suppress(sqlite3.Error, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        row = db.cached_probe(key)
+        if row is not None:
+            info = _decode_probe(row["value"], identity[2])
+            if info.specs() == json.loads(row["specs"]):
+                return info
+    info = _inspect(path, ffprobe, identity)
+    with suppress(sqlite3.Error, ValueError, OSError):
+        if file_identity(path.stat()) == identity:
+            db.cache_probe(key, json.dumps(vars(info), allow_nan=False, separators=(",", ":")), info.specs())
+    return info
 
 
 @lru_cache(maxsize=64)
+def _memory_probe(path, ffprobe, identity):
+    """Standalone calls have no SQLite store. Persisted probes always honor the database TTL."""
+    return _inspect(path, ffprobe, identity)
+
+
 def _inspect(path, ffprobe, identity):
     args = [ffprobe, "-v", "error", "-protocol_whitelist", "file", "-show_entries",
             PROBE_ENTRIES, "-of", "json", f"file:{path}"]
@@ -332,7 +412,7 @@ class Plan:
 def plan(path, info, position, prefer="auto", audio_index=None, hevc=False):
     if prefer not in ("auto", "hls", "fmp4", "transcode"):
         raise ValueError("Unknown output format")
-    audio = next((a for a in info.audio if a["default"]), info.audio[0] if info.audio else None)
+    audio = info.default_audio
     if audio_index is not None:
         if type(audio_index) is not int or not 0 <= audio_index < len(info.audio):
             raise ValueError("Invalid audio track")
@@ -368,16 +448,18 @@ def command(settings, path, folder, info, output, start):
             "-threads", "2", "-protocol_whitelist", "file"]
     if not copy and settings.vaapi:
         args += ["-vaapi_device", settings.vaapi]
-    if stamp:
+    seek = stamp
+    if stamp and copy:
         # With reordered frames, seeking exactly to the PTS can land one GOP early.
+        idx = bisect_right(info.cues, stamp, key=lambda c: c[0])
+        end = info.cues[idx][0] if idx < len(info.cues) else info.duration
+        seek += min(.25, max(0, (end - stamp) / 2))
+    if stamp:
+        args += ["-ss", f"{seek:.6f}"]
         if copy:
-            idx = bisect_right(info.cues, stamp, key=lambda c: c[0])
-            end = info.cues[idx][0] if idx < len(info.cues) else info.duration
-            nudge = min(.25, max(0, (end - stamp) / 2))
-            args += ["-ss", f"{stamp + nudge:.6f}", "-noaccurate_seek"]
-        else:
-            args += ["-ss", f"{stamp:.6f}"]
-    args += ["-readrate", "8", "-i", f"file:{path}", "-map", "0:V:0"]
+            args += ["-noaccurate_seek"]
+    # Let the first cut finish immediately, then bound read-ahead even on fast local storage.
+    args += ["-readrate", "8", "-readrate_initial_burst", "8", "-i", f"file:{path}", "-map", "0:V:0"]
     if output.audio:
         args += ["-map", f"0:a:{output.audio['i']}"]
         if output.audio["codec"] == "aac" and copy:
@@ -386,7 +468,9 @@ def command(settings, path, folder, info, output, start):
             args += ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]
     args += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048"]
     if copy:
-        args += ["-c:v", "copy", "-copyts"]
+        # Keep readrate relative to the seek point. Undo the exact input seek, including
+        # the GOP nudge, on output so restarts share a presentation timeline.
+        args += ["-c:v", "copy", "-output_ts_offset", f"{seek:.6f}"]
     else:
         width = int(info.video.get("width") or 1920)
         height = int(info.video.get("height") or 1080)
@@ -403,7 +487,7 @@ def command(settings, path, folder, info, output, start):
     if output.container == "fmp4":
         if info.video["codec_name"] == "hevc":
             args += ["-tag:v", "hvc1"]
-        return args + ["-start_at_zero", "-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
+        return args + ["-f", "hls", "-hls_time", "2", "-hls_segment_type", "fmp4",
                        "-hls_fmp4_init_filename", "init.mp4", "-hls_flags", "independent_segments+temp_file+delete_segments",
                        "-hls_list_size", "30", "-hls_delete_threshold", "4", "-hls_segment_filename", str(folder / "s%05d.m4s"),
                        str(folder / "index.m3u8")]

@@ -1,8 +1,12 @@
 from dataclasses import replace
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+from werkzeug.test import create_environ
+from werkzeug.wrappers import Response
 
 from server.app import create_app, create_stream_app, main
 from server.config import Settings
@@ -36,8 +40,10 @@ class ListenerTests(unittest.TestCase):
             for host in ("", "unlisted.test", "localhost.example.test", "localhost:invalid",
                          "localhost:80.example.test", "@localhost", "[::1].example.test"):
                 with self.subTest(host=host):
-                    response = client.get("/api/health", environ_overrides={"HTTP_HOST": host},
-                                          headers={"X-Forwarded-Host": "localhost"})
+                    # Older Werkzeug cookie jars try to parse the invalid authority themselves.
+                    environ = create_environ("/api/health", environ_overrides={"HTTP_HOST": host},
+                                             headers={"X-Forwarded-Host": "localhost"})
+                    response = Response.from_app(client.application, environ)
                     self.assertEqual(response.status_code, 403)
                     self.assertEqual(response.headers["X-Frame-Options"], "DENY")
 
@@ -69,6 +75,24 @@ class ListenerTests(unittest.TestCase):
         for client in self.clients():
             response = client.post("/api/tv/stream/open", json={"id": "x" * 16384})
             self.assertEqual(response.status_code, 413)
+
+    def test_mixed_case_worker_policy(self):
+        web = self.cfg.state.parent / "static"
+        (web / "Spotlights").mkdir(parents=True)
+        (web / "Spotlights" / "Worker.js").write_text("/* fixture */")
+        api, _ = self.clients(web=web)
+        with api.get("/tv/Spotlights/Worker.js") as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["Content-Security-Policy"],
+                             "default-src 'none'; script-src 'self'; connect-src 'self'")
+
+    def test_media_timeouts_on_both_listeners(self):
+        for client in self.clients():
+            for error in (TimeoutError(), subprocess.TimeoutExpired("ffprobe", 12)):
+                with self.subTest(error=error), patch("server.streamer.Manager.open", side_effect=error):
+                    response = client.post("/api/tv/stream/open", json={"id": "fixture"})
+                    self.assertEqual(response.status_code, 504)
+                    self.assertEqual(response.json, dict(ok=False, error="Media processing timed out"))
 
     def test_waitress_limits_both_listeners_before_dispatch(self):
         waitress = Mock()

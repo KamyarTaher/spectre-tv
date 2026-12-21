@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import stat
 
-from .base import Entry, Source
+from .base import Entry, Source, file_identity
 
 VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".webm", ".ts", ".mov", ".m2ts"}
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])(?:s(\d{1,2})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{1,3}))(?!\d)")
@@ -33,7 +33,7 @@ def episode_info(path):
     return None
 
 
-def describe(kind, relative, modified):
+def describe(kind, relative, modified, identity=None):
     name = relative.stem
     season = episode = 0
     if kind == "tv":
@@ -48,7 +48,7 @@ def describe(kind, relative, modified):
     title, year = movie_name(TMDB.sub("", name))
     if title:
         return Entry(kind + "/" + relative.as_posix(), title, kind, year, season, episode,
-                     int(tag[1]) if tag else None, modified)
+                     int(tag[1]) if tag else None, modified, identity)
 
 
 class LocalFolderSource(Source):
@@ -87,7 +87,7 @@ class LocalFolderSource(Source):
                             continue
                         relative = path.relative_to(root)
                         relative.as_posix().encode("utf-8")
-                        entry = describe(kind, relative, meta.st_mtime)
+                        entry = describe(kind, relative, meta.st_mtime, file_identity(meta))
                         if entry:
                             yield entry
                     except (OSError, UnicodeError):

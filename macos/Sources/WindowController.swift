@@ -118,7 +118,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     var trustedOrigin: (scheme: String, host: String, port: Int)? {
         guard let url = currentServerURL,
               let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased() else {
+              let host = url.host.map(SpectreBridge.normalizedHost) else {
             return nil
         }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
@@ -529,7 +529,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
         if navigationAction.targetFrame?.isMainFrame == true {
             guard let origin = trustedOrigin,
-                  url.scheme?.lowercased() == origin.scheme, url.host?.lowercased() == origin.host,
+                  url.scheme?.lowercased() == origin.scheme,
+                  url.host.map(SpectreBridge.normalizedHost) == origin.host,
                   (url.port ?? (origin.scheme == "https" ? 443 : 80)) == origin.port else {
                 decisionHandler(.cancel)
                 return

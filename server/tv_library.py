@@ -9,7 +9,8 @@ import unicodedata
 import re
 
 from .sources import Entry, Source
-from . import tv_catalog
+from .sources.base import file_identity
+from . import tv_catalog, tv_stream_media
 
 
 def norm(name):
@@ -33,6 +34,15 @@ class Snapshot:
         if key not in self.parents:
             raise FileNotFoundError
         return self.parents[key]
+
+    def next_episode(self, key):
+        entry = self.entries.get(key)
+        if not entry or entry.media_type != "tv":
+            return None
+        for candidate, other in self.groups[self.parents[key]]:
+            if (other.season, other.episode) > (entry.season, entry.episode):
+                return dict(id=candidate, season=other.season, episode=other.episode, title=other.title)
+        return None
 
 
 def summarize(members, progress):
@@ -101,6 +111,22 @@ class Library:
             raise FileNotFoundError
         return path
 
+    def _specs(self, key, entry, summaries):
+        # Bulk browse uses scan-time stat tuples. Recheck a single title on detail or
+        # when an adapter doesn't supply identities and there are cached specs to show.
+        if summaries is not None and not summaries:
+            return None
+        identity = entry.identity
+        if summaries is None or identity is None:
+            try:
+                identity = file_identity(self.resolve(key).stat())
+            except OSError:
+                return None
+        cache_key = tv_stream_media.probe_key(identity)
+        if summaries is None:
+            summaries = self.db.probe_specs(cache_key)
+        return summaries.get(cache_key)
+
     def cards(self, target=None):
         snapshot = self.snapshot
         saved, progress = self.db.state()
@@ -108,18 +134,26 @@ class Library:
         if target is not None:
             group = snapshot.group(target)
             groups = {group: groups[group]}
+        summaries = self.db.probe_specs() if target is None else None
         result = []
         for group, members in groups.items():
             entry = members[0][1]
             meta = self.metadata.get(group, ({}, 0))[0]
+            # An explicit episode overrides the series' continue-watching selection.
+            selected = [(target, snapshot.entries[target])] if target in snapshot.entries else members
             card = dict(id=group, title=entry.title, year=entry.year, media_type=entry.media_type,
                         tmdb_id=entry.tmdb_id, in_watchlist=group in saved, saved=saved.get(group, 0),
                         added=max(m.modified for _, m in members), count=len(members),
-                        **summarize(members, progress))
+                        **summarize(selected, progress))
+            key = card["play_id"]
+            if summary := self._specs(key, snapshot.entries[key], summaries):
+                card["specs"] = summary
             for field in ("tmdb_id", "overview", "backdrop", "poster"):
                 if field in meta:
                     card[field] = meta[field]
             if target and entry.media_type == "tv":
+                if following := snapshot.next_episode(key):
+                    card["next_episode"] = following
                 card["episodes"] = [
                     dict(id=key, season=e.season, episode=e.episode, progress=progress.get(key))
                     for key, e in members

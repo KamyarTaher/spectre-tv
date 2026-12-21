@@ -2,6 +2,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -11,7 +12,15 @@ from unittest.mock import patch
 from server.app import create_app
 from server.config import Settings
 from server.sources import Entry, Source, LocalFolderSource
-from server import tv_catalog, tv_segments
+from server import tv_catalog, tv_segments, tv_stream_media as media
+from server.tv_db import PROBE_TTL
+
+
+def fixture_probe():
+    audio = [dict(i=0, codec="aac", label="Stereo", channels=2, default=False),
+             dict(i=1, codec="ac3", label="Surround", channels=6, default=True)]
+    video = dict(codec_name="hevc", width=3840, height=1600)
+    return media.Probe(85.5, video, audio, ((0, 0), (6, 4)), {"intro": tv_segments.window(2, 12, 85.5)})
 
 
 class LibraryTests(unittest.TestCase):
@@ -222,6 +231,125 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
         self.assertEqual(client.post("/api/tv/progress", json={"id": "missing"}).status_code, 404)
         self.assertFalse(client.get("/api/tv/progress").json["items"])
+
+    def test_cached_specs_and_probe_invalidation(self):
+        path = self.file("Movies/Fixture.mkv")
+        app = self.app()
+        library = app.extensions["library"]
+        info = fixture_probe()
+        expected = dict(resolution="4K", video="HEVC", audio="5.1", duration=85)
+        with patch.object(media, "_inspect", return_value=info) as inspect:
+            self.assertNotIn("specs", library.cards()[0])
+            inspect.assert_not_called()
+            self.assertEqual(media.probe(path, db=library.db), info)
+            restored = self.app()
+            client = restored.test_client()
+            with patch.object(restored.extensions["library"].source, "resolve", side_effect=AssertionError):
+                item = client.get("/api/tv/home").json["hero"]
+                self.assertEqual(item["specs"], expected)
+                self.assertEqual(client.get("/api/tv/search?q=fixture").json["results"][0]["specs"], expected)
+            with patch.object(restored.extensions["streams"], "preprobe") as warm:
+                self.assertEqual(client.get("/api/tv/detail/" + item["id"]).json["item"]["specs"], expected)
+                warm.assert_not_called()
+            self.assertEqual(media.probe(path, db=restored.extensions["library"].db), info)
+            inspect.assert_called_once()
+
+            with patch.object(media, "PROBE_VERSION", media.PROBE_VERSION + 1):
+                self.assertNotIn("specs", library.cards()[0])
+                media.probe(path, db=library.db)
+            self.assertEqual(inspect.call_count, 2)
+            before = path.stat()
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+            library.scan()
+            self.assertNotIn("specs", library.cards()[0])
+            media.probe(path, db=library.db)
+            self.assertEqual(inspect.call_count, 3)
+            with library.db.connect() as db:
+                db.execute("UPDATE probes SET updated=updated-?", (PROBE_TTL,))
+            self.assertNotIn("specs", library.cards()[0])
+            media.probe(path, db=library.db)
+            self.assertEqual(inspect.call_count, 4)
+
+    def test_corrupt_or_unavailable_probe_cache_retries_live(self):
+        path = self.file("Movies/Fixture.mkv")
+        db = self.app().extensions["library"].db
+        info = fixture_probe()
+        with patch.object(media, "_inspect", return_value=info) as inspect:
+            media.probe(path, db=db)
+            for broken in ("{", "null", "{}", json.dumps(dict(vars(info), cues=[[6, 4], [0, 0]])),
+                           json.dumps(dict(vars(info), duration=float("nan"))),
+                           json.dumps(dict(vars(info), audio=[{"i": -1}]))):
+                with self.subTest(value=broken), db.connect() as connection:
+                    connection.execute("UPDATE probes SET value=?", (broken,))
+                inspect.reset_mock()
+                self.assertEqual(media.probe(path, db=db), info)
+                self.assertEqual(media.probe(path, db=db), info)
+                inspect.assert_called_once()
+            with db.connect() as connection:
+                connection.execute("UPDATE probes SET specs='{'")
+            self.assertFalse(db.probe_specs())
+            self.assertEqual(media.probe(path, db=db), info)
+            self.assertTrue(db.probe_specs())
+            with (patch.object(db, "cached_probe", side_effect=sqlite3.OperationalError),
+                  patch.object(db, "cache_probe", side_effect=sqlite3.OperationalError)):
+                self.assertEqual(media.probe(path, db=db), info)
+
+    def test_detail_warms_one_title_without_blocking_or_queueing(self):
+        first = self.file("Movies/First.mp4")
+        self.file("Movies/Second.mp4")
+        app = self.app()
+        client = app.test_client()
+        entered, release = threading.Event(), threading.Event()
+        info = media.Probe(75, dict(codec_name="h264", pix_fmt="yuv420p", width=1920, height=1080),
+                           [dict(i=0, codec="aac", label="Stereo", channels=2, default=True)], (), {})
+
+        def inspect(*_):
+            entered.set()
+            release.wait(5)
+            return info
+
+        with patch.object(media, "_inspect", side_effect=inspect) as live:
+            a, b = client.get("/api/tv/search").json["results"]
+            live.assert_not_called()
+            try:
+                detail = client.get("/api/tv/detail/" + a["id"]).json["item"]
+                self.assertNotIn("specs", detail)
+                self.assertTrue(entered.wait(3))
+                self.assertTrue(app.extensions["streams"].warming[1].daemon)
+                for card in (a, b):
+                    self.assertEqual(client.get("/api/tv/detail/" + card["id"]).status_code, 200)
+                self.assertEqual(live.call_args.args[0], first)
+            finally:
+                release.set()
+            play = client.post("/api/tv/stream/open", json={"id": a["id"]}).json["play"]
+            self.assertEqual(play["mode"], "direct")
+            self.assertNotIn("next_episode", play)
+            cards = client.get("/api/tv/search").json["results"]
+            self.assertEqual(cards[0]["specs"], dict(resolution="1080p", video="H.264", audio="2.0", duration=75))
+            self.assertNotIn("specs", cards[1])
+            live.assert_called_once()
+
+    def test_next_episode_uses_the_selected_id_across_seasons(self):
+        paths = [self.file(f"Series/Fixture Series/S{s:02}E{e:02}.mp4") for s, e in ((2, 1), (1, 3), (1, 1))]
+        app = self.app()
+        client = app.test_client()
+        info = media.Probe(75, dict(codec_name="h264", pix_fmt="yuv420p", height=720), [], (), {})
+        with patch.object(media, "_inspect", return_value=info):
+            for path in paths:
+                media.probe(path, db=app.extensions["library"].db)
+        item = client.get("/api/tv/home").json["hero"]
+        group = client.get("/api/tv/detail/" + item["id"]).json["item"]
+        first, current, last = (e["id"] for e in group["episodes"])
+        self.assertEqual(group["play_id"], first)
+        self.assertEqual(group["next_episode"]["id"], current)
+        self.assertEqual(group["specs"]["resolution"], "720p")
+        following = dict(id=last, title="Fixture Series", season=2, episode=1)
+        detail = client.get("/api/tv/detail/" + current).json["item"]
+        self.assertEqual((detail["play_id"], detail["next_episode"]), (current, following))
+        play = client.post("/api/tv/stream/open", json={"id": current}).json["play"]
+        self.assertEqual(play["next_episode"], following)
+        self.assertNotIn("next_episode", client.get("/api/tv/detail/" + last).json["item"])
+        self.assertNotIn("next_episode", client.post("/api/tv/stream/open", json={"id": last}).json["play"])
 
     def test_local_chapters(self):
         rows = [dict(tags={"title": "Opening"}, start_time=3, end_time=15),

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import threading
 
 from flask import Flask, abort, redirect, request, send_from_directory
@@ -46,7 +47,7 @@ def install_handlers(app, listener_host):
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.path.startswith("/tv/") and response.mimetype == "text/html":
             response.headers["Content-Security-Policy"] = TV_CSP
-        elif request.path == "/tv/spotlights/worker.js":
+        elif request.path.lower() == "/tv/spotlights/worker.js":
             response.headers["Content-Security-Policy"] = WORKER_CSP
         if request.path.startswith("/api/tv/frame/") and response.status_code == 200:
             response.headers["Cache-Control"] = "private, max-age=300"
@@ -63,6 +64,7 @@ def install_handlers(app, listener_host):
         return dict(ok=False, error="Title or session unavailable"), 404
 
     @app.errorhandler(TimeoutError)
+    @app.errorhandler(subprocess.TimeoutExpired)
     def timeout(_):
         return dict(ok=False, error="Media processing timed out"), 504
 
