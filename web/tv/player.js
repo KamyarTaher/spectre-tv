@@ -55,7 +55,7 @@ export function createPlayer(onClose) {
   function pointerMoved({clientX: x, clientY: y, timeStamp: at}) {
     if (!travel || at - travel.at > 600) travel = {x, y, at};
     const quiet = root.classList.contains('quiet');
-    if (Math.hypot(x - travel.x, y - travel.y) < (!quiet ? 8 : isTV() ? 60 : 12)) return;
+    if (Math.hypot(x - travel.x, y - travel.y) < (isTV() ? quiet ? 60 : 24 : quiet ? 12 : 8)) return;
     travel = null;
     wake();
   }
@@ -368,18 +368,24 @@ export function createPlayer(onClose) {
   video.onplaying = () => {
     if (!current || current.switching) return;
     clearTimeout(stalled);
+    const first = !current.ready;
     current.ready = true;
     message();
     toggle.textContent = 'Pause';
     syncMac();
-    wake();
+    // Picking up after a stall must not bring hidden controls back.
+    if (first || !root.classList.contains('quiet')) wake();
   };
   video.onpause = () => {
     toggle.textContent = 'Play';
     syncMac();
     wake();
   };
-  video.onended = () => void close(true);
+  video.onended = () => {
+    // A stream can stop long before the film does. Only the real end marks the title as watched.
+    if (current?.play && position() < current.play.duration * .9) failed();
+    else void close(true);
+  };
   video.onerror = failed;
   window.spectrePlayerShutdown = () => close(false, false);
   window.addEventListener('pagehide', () => void close(false, false));

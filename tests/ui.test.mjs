@@ -421,6 +421,36 @@ test('a trembling pointer remote leaves the controls hidden and a real move brin
   assert(!root.classList.contains('quiet'));
 });
 
+test('a stream that stops early carries on, and only the real end marks the title as watched', async t => {
+  const f = playerFixture(t);
+  f.player.open({id: 'a', play_id: 'a1', title: 'Film'});
+  await f.settle();
+  f.video.onplaying();
+  f.video.currentTime = 600;
+  f.video.onended();
+  await f.settle();
+  assert.deepEqual(f.requests.at(-1), ['stream/s1/select', {id: 'a1', position: 600, format: 'transcode', hevc: true}]);
+  assert.equal(f.player.active, true);
+  f.video.onplaying();
+  f.video.currentTime = 1795;
+  f.video.onended();
+  await f.settle();
+  assert.equal(f.player.active, false);
+  assert.equal(f.requests.find(([path]) => path === 'progress')[1].ended, true);
+});
+
+test('picking up after a stall leaves hidden controls hidden', async t => {
+  const f = playerFixture(t), root = f.nodes.player;
+  f.player.open({id: 'a', play_id: 'a1', title: 'Film'});
+  await f.settle();
+  f.video.onplaying();
+  f.run(3500);
+  assert(root.classList.contains('quiet'));
+  f.video.onwaiting();
+  f.video.onplaying();
+  assert(root.classList.contains('quiet'));
+});
+
 test('a stall says so after 300 ms and only then', async t => {
   const f = playerFixture(t), status = f.nodes.status;
   f.player.open({id: 'a', play_id: 'a1', title: 'Film'});
