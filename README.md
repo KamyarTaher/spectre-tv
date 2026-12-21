@@ -57,7 +57,7 @@ Spectre TV has no account system. Anyone who can reach it can play the library a
 
 A TV cannot reach the server through the TV's own loopback address. For a second device, explicitly configure a trusted LAN interface or a private reverse proxy on the server. Forward the entire origin, including `/tv/` and `/api/`. Only the API listener is needed. Never expose the service directly to the internet.
 
-Each Python listener bound to loopback accepts the HTTP `Host` names `127.0.0.1`, `localhost` and `::1`. If a private reverse proxy forwards a LAN hostname, set `SPECTRE_ALLOWED_HOSTS=tv.home.arpa,media.home.arpa` before starting the server. Use exact names without schemes, ports or paths. This setting leaves the bind addresses unchanged.
+Each Python listener bound to loopback accepts the HTTP `Host` names `127.0.0.1`, `localhost` and `::1`. If a private reverse proxy forwards a LAN hostname, set `SPECTRE_ALLOWED_HOSTS=tv.home.arpa,media.home.arpa` before starting the server. Use exact names without schemes, ports or paths. This setting leaves the bind addresses unchanged. It also turns the check on for a listener bound to another address: Compose sets it to `localhost,127.0.0.1`.
 
 | Environment variable | Python default | Purpose |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ Each Python listener bound to loopback accepts the HTTP `Host` names `127.0.0.1`
 | `SPECTRE_STATE_DIR` | `./state` | Writable SQLite and stream workspace |
 | `SPECTRE_HOST`, `SPECTRE_PORT` | `127.0.0.1`, `8092` | Web UI, API and same-origin playback |
 | `SPECTRE_STREAM_HOST`, `SPECTRE_STREAM_PORT` | `127.0.0.1`, `8093` | Media-only listener sharing the same sessions |
-| `SPECTRE_ALLOWED_HOSTS` | unset | Comma-separated additional Host names for loopback listeners |
+| `SPECTRE_ALLOWED_HOSTS` | unset (`localhost,127.0.0.1` in Compose) | Comma-separated Host names accepted besides the loopback ones |
 | `SPECTRE_SCAN_INTERVAL` | `300` | Seconds between scans. Set to `0` for startup and manual scans only |
 | `FFMPEG`, `FFPROBE` | `ffmpeg`, `ffprobe` | Executable names or paths |
 | `SPECTRE_VAAPI_DEVICE` | unset | Optional Linux render device |
@@ -80,6 +80,8 @@ Compose passes through `TMDB_API_KEY` and `SPECTRE_SCAN_INTERVAL` and uses `SPEC
 ## Playback
 
 Compatible H.264 MP4 files play directly with HTTP byte ranges. Indexed H.264 Matroska files can be remuxed into HLS without re-encoding the video. The server reads Matroska cues, caches probe and cue metadata in SQLite (invalidated automatically when a file changes), pre-probes titles in the background when you open Details, builds a keyframe-aligned playlist and restarts FFmpeg at a distant cut on seek. Compatible HEVC clients can request fragmented MP4. Other files use H.264 transcoding up to 1080p. Seek time depends on the index, keyframe spacing, storage and decoder.
+
+Two limits to know before you start. **Subtitles are not supported yet**, neither embedded tracks nor `.srt` files beside a film. HDR video is converted without tone mapping, so it looks pale when it has to be transcoded.
 
 Software transcoding is the default. For Intel VAAPI on Linux, set `SPECTRE_VAAPI_DEVICE=/dev/dri/renderD128` and grant the service access to that device. In Compose, enable the commented device, render group and environment entries, then set `RENDER_GID=$(stat -c %g /dev/dri/renderD128)` in the environment. The image includes the Intel media driver on amd64. If hardware encoding fails, unset the device and restart.
 

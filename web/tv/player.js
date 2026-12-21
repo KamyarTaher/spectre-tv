@@ -26,6 +26,8 @@ function nextPlayable(current) {
   };
 }
 
+const LOADING = 'Loading…';
+
 export function createPlayer(onClose) {
   const root = byId('player');
   const video = /** @type {HTMLVideoElement} */ (byId('screen'));
@@ -34,7 +36,7 @@ export function createPlayer(onClose) {
   const toggle = byId('toggle'), status = byId('status');
   const skip = byId('skip'), nextEp = byId('next-ep');
   const full = byId('full');
-  let current, idle, preview, seekTimer, generation = 0;
+  let current, idle, preview, seekTimer, stalled, travel, generation = 0;
 
   function message(text = '') {
     status.textContent = text;
@@ -47,6 +49,28 @@ export function createPlayer(onClose) {
     idle = setTimeout(() => {
       if (current && !video.paused && !video.seeking && preview == null) root.classList.add('quiet');
     }, 3500);
+  }
+
+  // A hand that holds a pointer remote always trembles. The distance counts, not the event.
+  function pointerMoved({clientX: x, clientY: y, timeStamp: at}) {
+    if (!travel || at - travel.at > 600) travel = {x, y, at};
+    const quiet = root.classList.contains('quiet');
+    if (Math.hypot(x - travel.x, y - travel.y) < (!quiet ? 8 : isTV() ? 60 : 12)) return;
+    travel = null;
+    wake();
+  }
+
+  // Most stalls end before anybody notices them.
+  function stall() {
+    clearTimeout(stalled);
+    stalled = setTimeout(() => {
+      if (current && !current.switching && !video.paused) message(LOADING);
+    }, 300);
+  }
+
+  function flow() {
+    clearTimeout(stalled);
+    if (status.textContent === LOADING) message();
   }
 
   function syncMac() {
@@ -105,6 +129,7 @@ export function createPlayer(onClose) {
   }
 
   function detach() {
+    clearTimeout(stalled);
     if (current) {
       current.ready = false;
       current.hls?.destroy();
@@ -225,6 +250,11 @@ export function createPlayer(onClose) {
       attach(play);
     } catch (error) {
       if (token !== generation) return;
+      if (error.status === 404 && sid) {
+        // The server let this session go while the computer slept. Open it again at the same place.
+        state.play = null;
+        return select(pos, format, track);
+      }
       state.switching = false;
       message(error.message);
       byId('back').focus();
@@ -325,7 +355,10 @@ export function createPlayer(onClose) {
   scrub.onchange = () => seek(Number(scrub.value));
   full.hidden = !window.spectreMac && !document.fullscreenEnabled;
   full.onclick = toggleFullscreen;
-  root.onpointermove = root.onpointerdown = wake;
+  root.onpointermove = pointerMoved;
+  root.onpointerdown = wake;
+  video.onwaiting = video.onseeking = stall;
+  video.oncanplay = video.onseeked = flow;
   video.ontimeupdate = draw;
   video.onloadedmetadata = () => {
     if (!current?.play || current.switching) return;
@@ -334,6 +367,7 @@ export function createPlayer(onClose) {
   };
   video.onplaying = () => {
     if (!current || current.switching) return;
+    clearTimeout(stalled);
     current.ready = true;
     message();
     toggle.textContent = 'Pause';

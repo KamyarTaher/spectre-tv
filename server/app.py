@@ -27,10 +27,10 @@ WORKER_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'"
 
 def install_handlers(app, listener_host):
     app.config["MAX_CONTENT_LENGTH"] = MAX_BODY_SIZE
-    if listener_host.lower() in LOOPBACK_HOSTS:
-        allowed = LOOPBACK_HOSTS | {
-            name.strip().lower() for name in os.getenv("SPECTRE_ALLOWED_HOSTS", "").split(",") if name.strip()
-        }
+    names = {name.strip().lower() for name in os.getenv("SPECTRE_ALLOWED_HOSTS", "").split(",") if name.strip()}
+    # Naming the accepted hosts turns the check on for every listener, a container's included.
+    if names or listener_host.lower() in LOOPBACK_HOSTS:
+        allowed = LOOPBACK_HOSTS | names
 
         @app.before_request
         def check_host():

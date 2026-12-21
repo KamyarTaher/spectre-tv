@@ -1,5 +1,6 @@
 """Recursive, read-only movie and series folders."""
 
+from datetime import date
 import os
 from pathlib import Path
 import re
@@ -11,13 +12,18 @@ VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".webm", ".ts", ".mov", ".m2ts"}
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])(?:s(\d{1,2})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{1,3}))(?!\d)")
 EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])(?:ep?|episode|épisode)[ ._-]*(\d{1,4})(?!\d|[pi]\b)")
 SEASON = re.compile(r"(?i)(?<![a-z0-9])(?:s|season|saison)[ ._-]*(\d{1,2})(?!\d)")
-YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
+YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d|x\d)")
+# The usual names of what comes with a film: "Film (2012)-trailer.mkv", "Film (2012)/Extras/".
+EXTRA = re.compile(r"(?i)-(?:trailer|featurette|behindthescenes|deleted|interview|scene|short)$")
+EXTRA_FOLDERS = {"extras", "featurettes", "trailers", "interviews", "behind the scenes", "deleted scenes"}
 TMDB = re.compile(r"(?i)\{tmdb-(\d{1,10})\}")
 
 
 def movie_name(stem):
-    years = [m for m in YEAR.finditer(stem) if stem[:m.start()].strip(" ._(-[")]
-    year = years[-1] if years else None
+    years = [m for m in YEAR.finditer(stem)
+             if stem[:m.start()].strip(" ._(-[") and int(m[1]) <= date.today().year + 1]
+    bracketed = [m for m in years if stem[m.start() - 1] in "(["]
+    year = (bracketed or years or [None])[-1]
     title = stem[:year.start()] if year else re.split(r"(?i)\b(?:[127]\d{2,3}p|4k)\b", stem)[0]
     return re.sub(r"[._]+", " ", title).strip(" -(["), int(year[1]) if year else None
 
@@ -75,9 +81,13 @@ class LocalFolderSource(Source):
     def scan(self):
         for kind, root in self.roots.items():
             for parent, dirs, files in os.walk(root, followlinks=False):
-                dirs[:] = sorted(name for name in dirs if not name.startswith("."))
+                # A series may itself be called Extras: only skip that folder inside a title.
+                inside = Path(parent) != root
+                dirs[:] = sorted(name for name in dirs if not name.startswith(".")
+                                 and not (inside and name.casefold() in EXTRA_FOLDERS))
                 for name in sorted(files):
                     if (name.startswith(".") or Path(name).suffix.lower() not in VIDEO
+                            or EXTRA.search(Path(name).stem)
                             or re.search(r"(?i)(?:^|[ ._-])sample[ ._-]", name)):
                         continue
                     path = Path(parent) / name

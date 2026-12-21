@@ -10,7 +10,7 @@ import {
 import {
   AMBIENT_STORAGE_KEY, getAmbientPref, mountAmbient, setAmbientPref, shouldRunAmbient,
 } from '../web/tv/ambient.js';
-import {nativeHls} from '../web/tv/player.js';
+import {createPlayer, nativeHls} from '../web/tv/player.js';
 import {mount} from '../web/tv/spotlights/runtime.js';
 
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
@@ -357,4 +357,82 @@ test('launcher saves the chosen server only after it answers', () => {
   image.onload();
   assert.equal(chosen, 'http://media:8092');
   assert.equal(destination, chosen + '/tv/');
+});
+
+function playerFixture(t, {tv = false} = {}) {
+  const nodes = {}, requests = [], timers = new Map();
+  let timer = 0, sessions = 0;
+  const node = id => nodes[id] ||= {
+    id, hidden: false, textContent: '', value: '', style: {}, classes: new Set(),
+    classList: {
+      add: name => nodes[id].classes.add(name), remove: name => nodes[id].classes.delete(name),
+      contains: name => nodes[id].classes.has(name),
+    },
+    focus() {}, setAttribute() {}, removeAttribute() {}, replaceChildren() {}, add() {}, append() {},
+    querySelectorAll: () => [], getClientRects: () => [1],
+  };
+  const video = Object.assign(node('screen'), {
+    paused: false, currentTime: 0, buffered: {length: 0}, canPlayType: () => 'maybe',
+    play: async () => {}, pause() {}, load() {},
+  });
+  const f = {nodes, requests, video, gone: false, run(ms) {
+    for (const [id, [fn, delay]] of [...timers]) if (delay <= ms) { timers.delete(id); fn(); }
+  }};
+  globals(t, {
+    document: {getElementById: node, activeElement: null, createElementNS: () => ({setAttribute() {}, innerHTML: ''})},
+    window: {addEventListener() {}, ...(tv ? {webOSSystem: {}} : {})},
+    navigator: {userAgent: tv ? 'Web0S' : 'Safari'}, Option: class {},
+    setTimeout: (fn, delay) => { timers.set(++timer, [fn, delay]); return timer; },
+    clearTimeout: id => timers.delete(id), setInterval: () => 0, clearInterval() {},
+    fetch: async (url, {body}) => {
+      requests.push([url.replace('/api/tv/', ''), JSON.parse(body)]);
+      if (f.gone && url.endsWith('/select')) return {ok: false, status: 404, json: async () => ({ok: false, error: 'Gone'})};
+      const play = {sid: 's' + ++sessions, url: '/v.m3u8', mode: 'hls', start: 0, t0: 0, duration: 1800, audio: [], segments: {}};
+      return {ok: true, status: 200, json: async () => ({ok: true, play})};
+    },
+  });
+  f.settle = async () => { for (let i = 0; i < 12; i++) await new Promise(setImmediate); };
+  f.player = createPlayer(() => {});
+  return f;
+}
+
+test('a session dropped while the computer slept opens again at the same place', async t => {
+  const f = playerFixture(t);
+  f.player.open({id: 'a', play_id: 'a1', title: 'Film', position: 600});
+  await f.settle();
+  f.video.onplaying();
+  f.video.currentTime = 900;
+  f.gone = true;
+  f.video.onerror();
+  await f.settle();
+  assert.deepEqual(f.requests.map(([path, body]) => [path, body.position]),
+    [['stream/open', 600], ['stream/s1/select', 900], ['stream/open', 900]]);
+  assert.equal(f.player.active, true);
+});
+
+test('a trembling pointer remote leaves the controls hidden and a real move brings them back', async t => {
+  const f = playerFixture(t, {tv: true}), root = f.nodes.player;
+  f.player.open({id: 'a', play_id: 'a1', title: 'Film'});
+  await f.settle();
+  root.classList.add('quiet');
+  for (let i = 0; i < 40; i++) root.onpointermove({clientX: 500 + i % 3, clientY: 300, timeStamp: i * 16});
+  assert(root.classList.contains('quiet'));
+  for (let i = 0; i < 8; i++) root.onpointermove({clientX: 500 + i * 12, clientY: 300, timeStamp: 700 + i * 16});
+  assert(!root.classList.contains('quiet'));
+});
+
+test('a stall says so after 300 ms and only then', async t => {
+  const f = playerFixture(t), status = f.nodes.status;
+  f.player.open({id: 'a', play_id: 'a1', title: 'Film'});
+  await f.settle();
+  f.video.onplaying();
+  f.video.onwaiting();
+  f.video.oncanplay();
+  f.run(300);
+  assert.equal(status.hidden, true);
+  f.video.onwaiting();
+  f.run(300);
+  assert.equal(status.textContent, 'Loading…');
+  f.video.oncanplay();
+  assert.equal(status.hidden, true);
 });

@@ -3,11 +3,18 @@ services:
     build: .
     init: true
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
     ports:
       - "127.0.0.1:8092:8092"
     environment:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       SPECTRE_SCAN_INTERVAL: ${SPECTRE_SCAN_INTERVAL:-300}
+      # Only these names are answered, which keeps other web pages out (DNS rebinding). Add your proxy's name.
+      SPECTRE_ALLOWED_HOSTS: ${SPECTRE_ALLOWED_HOSTS:-localhost,127.0.0.1}
       # SPECTRE_VAAPI_DEVICE: /dev/dri/renderD128
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8092/api/health', timeout=3)"]

@@ -31,7 +31,9 @@ export async function api(path, body = undefined, signal = undefined) {
   });
   if (response.status === 429) throw Error('Two streams are already playing. Stop one and try again.');
   const data = await response.json();
-  if (!response.ok || !data.ok) throw Error(data.error || 'Unable to reach Spectre TV.');
+  if (!response.ok || !data.ok) {
+    throw Object.assign(Error(data.error || 'Unable to reach Spectre TV.'), {status: response.status});
+  }
   return data;
 }
 

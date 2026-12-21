@@ -55,6 +55,13 @@ class ListenerTests(unittest.TestCase):
                          for c in self.clients(**bind)]
                 self.assertEqual(codes, expected)
 
+    def test_named_hosts_also_protect_a_container_listener(self):
+        with patch.dict("os.environ", SPECTRE_ALLOWED_HOSTS="localhost,127.0.0.1"):
+            clients = self.clients(host="0.0.0.0", stream_host="0.0.0.0")
+        for client in clients:
+            for host, code in (("localhost:8092", 200), ("127.0.0.1", 200), ("evil.example.test", 403)):
+                self.assertEqual(client.get("/api/health", headers={"Host": host}).status_code, code, host)
+
     def test_headers_cover_html_worker_and_api(self):
         api, media = self.clients()
         tv = ("default-src 'self'; img-src 'self' https://image.tmdb.org data:; "

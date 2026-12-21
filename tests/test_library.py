@@ -76,6 +76,25 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual([(c["title"], c["count"]) for c in cards], [("Fixture Series", 4), ("Synthetic Clip", 1)])
         self.assertEqual(cards[0]["episode"], 1)
 
+    def test_a_number_in_a_title_is_not_its_year_and_extras_are_not_films(self):
+        for name in ("Movies/Blade Runner 2049.mkv", "Movies/Film (2012) 1920x1080.mkv", "Movies/Film (2012)-trailer.mkv",
+                     "Movies/1984 (1956) 2001 edition.mkv", "Movies/Other (2010)/Other (2010).mkv",
+                     "Movies/Other (2010)/Extras/Making of.mkv", "Series/Extras/Season 1/Extras S01E01.mkv"):
+            self.file(name)
+        self.assertEqual({(e.title, e.year, e.media_type) for e in self.source.scan()}, {
+            ("Blade Runner 2049", None, "movie"), ("Film", 2012, "movie"), ("1984", 1956, "movie"),
+            ("Other", 2010, "movie"), ("Extras", None, "tv")})
+
+    def test_a_typing_error_still_finds_a_title(self):
+        self.file("Movies/Synthetic Fixture (2012).mkv")
+        self.file("Movies/Another (2013).mkv")
+        client = self.app().test_client()
+        client.post("/api/tv/scan", json={})
+        found = lambda query: [c["title"] for c in client.get("/api/tv/search", query_string={"q": query}).get_json()["results"]]
+        self.assertEqual(found("fixtrue"), ["Synthetic Fixture"])
+        self.assertEqual(found("synthetic 2012"), ["Synthetic Fixture"])
+        self.assertEqual((found("zzzz"), found("fix")), ([], ["Synthetic Fixture"]))
+
     def test_symlinks_and_disappearing_files(self):
         movie = self.file("Movies/Fixture Series.mkv")
         other = self.file("offsite/example.mkv")

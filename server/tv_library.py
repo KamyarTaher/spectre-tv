@@ -1,6 +1,7 @@
 """Map source entries to stable public IDs. Swap complete snapshots on rescan."""
 
 from dataclasses import dataclass
+import difflib
 import hashlib
 import logging
 from pathlib import Path
@@ -163,5 +164,8 @@ class Library:
 
     def search(self, query):
         words = norm(query).split()
-        return [card for card in self.cards()
-                if all(word in norm(f"{card['title']} {card['year'] or ''}") for word in words)]
+        titles = [(card, norm(f"{card['title']} {card['year'] or ''}")) for card in self.cards()]
+        found = [card for card, title in titles if all(word in title for word in words)]
+        # Nothing holds the words as typed: accept a typing error in the longer ones.
+        return found or [card for card, title in titles if words and all(
+            word in title or len(word) >= 4 and difflib.get_close_matches(word, title.split(), 1, .75) for word in words)]
