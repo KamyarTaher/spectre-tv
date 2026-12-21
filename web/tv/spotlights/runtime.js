@@ -7,7 +7,7 @@ function hexColor(value) {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 }
 
-function soundtrack({manifest, base, autoplay, signal, changed}) {
+function soundtrack({manifest, base, autoplay, isTV = false, prewarm = false, signal, changed}) {
   let context, gain, buffer, decoding, source, started, fade, unlock;
   let paused = true, blocked = !autoplay, master = false, localMute = false;
   let offset = 0, loopEnd = 0, generation = 0, busy = false;
@@ -15,25 +15,60 @@ function soundtrack({manifest, base, autoplay, signal, changed}) {
   const streaming = theme && theme.loop_samples / theme.sample_rate > 35;
   /** @type {HTMLAudioElement | undefined} */
   let media;
-  // Leave long suites compressed. Preload before the initial reveal, and only
-  // resume() may ask the browser to start playback.
-  if (streaming) safe(() => {
-    const audio = document.createElement('audio');
-    if (typeof audio.play !== 'function' || typeof audio.pause !== 'function') return;
-    audio.loop = true;
-    audio.volume = 0;
-    audio.preload = 'auto';
-    audio.src = base + theme.src;
-    media = audio;
-  });
-  try { localMute = localStorage.getItem('spectre_spotlight_muted') === '1'; } catch (_) {}
-  const muted = () => !master || localMute || blocked || !theme || (streaming ? !media : !window.AudioContext);
+  let mediaDetached = false;
+  let audioUnsupported = false;
 
-  function stop() {
+  function ensureMedia() {
+    if (!streaming || audioUnsupported) return undefined;
+    if (media) {
+      if (mediaDetached) {
+        safe(() => { media.src = base + theme.src; });
+        mediaDetached = false;
+      }
+      return media;
+    }
+    safe(() => {
+      const audio = document.createElement('audio');
+      if (typeof audio.play !== 'function' || typeof audio.pause !== 'function') {
+        audioUnsupported = true;
+        return;
+      }
+      audio.loop = true;
+      audio.volume = 0;
+      audio.preload = 'auto';
+      audio.src = base + theme.src;
+      media = audio;
+      mediaDetached = false;
+    });
+    return media;
+  }
+
+  function releaseMedia(destroy = false) {
+    if (!media) return;
+    const node = media;
+    if (destroy) media = undefined;
+    if (mediaDetached) return;
+    mediaDetached = true;
+    safe(() => { node.volume = 0; });
+    safe(() => node.pause());
+    safe(() => node.removeAttribute('src'));
+    safe(() => node.load());
+  }
+
+  // Leave long suites compressed. On desktop/mobile preload before reveal;
+  // on single-decoder TVs (LG webOS), defer <audio> allocation until resume().
+  if (streaming && !(isTV && prewarm)) ensureMedia();
+  try { localMute = localStorage.getItem('spectre_spotlight_muted') === '1'; } catch (_) {}
+  const muted = () => !master || localMute || blocked || !theme || (streaming ? audioUnsupported : !window.AudioContext);
+
+  function stop(hard = false) {
     clearTimeout(fade);
     if (media) {
-      safe(() => { media.volume = 0; });
-      safe(() => media.pause());
+      if (hard && isTV) releaseMedia();
+      else {
+        safe(() => { media.volume = 0; });
+        safe(() => media.pause());
+      }
       return;
     }
     if (!source) return;
@@ -78,7 +113,7 @@ function soundtrack({manifest, base, autoplay, signal, changed}) {
         return;
       } catch (_) {}
     }
-    stop();
+    stop(!seconds);
   }
 
   function denied(id) {
@@ -94,9 +129,11 @@ function soundtrack({manifest, base, autoplay, signal, changed}) {
     const id = ++generation;
     busy = true;
     try {
-      if (media) {
-        const needsPlay = media.paused !== false;
-        if (needsPlay) await media.play();
+      if (streaming) {
+        const node = ensureMedia();
+        if (!node) return denied(id);
+        const needsPlay = node.paused !== false;
+        if (needsPlay) await node.play();
         if (id !== generation || signal.aborted || paused || muted()) return;
         rampVolume(theme.gain, needsPlay ? .9 : .18);
         changed(false);
@@ -192,11 +229,7 @@ function soundtrack({manifest, base, autoplay, signal, changed}) {
       paused = true;
       for (const type of gestures) window.removeEventListener(type, retry, true);
       silence(0);
-      if (media) {
-        safe(() => media.removeAttribute('src'));
-        safe(() => media.load());
-        media = undefined;
-      }
+      releaseMedia(true);
       safe(() => gain?.disconnect());
       safe(() => context?.close().catch(() => {}));
       context = gain = buffer = decoding = null;
@@ -207,14 +240,14 @@ function soundtrack({manifest, base, autoplay, signal, changed}) {
 // Mount the incoming surface before disposing the outgoing one. The audio
 // lifetime spans that overlap, even if the first fetch or decode is pending.
 const soundtracks = new Map();
-function claimSoundtrack(manifest, base, autoplay, sharedAudio, changed) {
+function claimSoundtrack(manifest, base, autoplay, sharedAudio, changed, {isTV = false, prewarm = false} = {}) {
   const key = manifest.slug + ':' + manifest.revision;
   let entry = sharedAudio && soundtracks.get(key);
   if (!entry) {
     const lifetime = new AbortController();
     const listeners = new Set();
     entry = {lifetime, listeners, muted: true, track: soundtrack({
-      manifest, base, autoplay, signal: lifetime.signal,
+      manifest, base, autoplay, isTV, prewarm, signal: lifetime.signal,
       changed(value) {
         entry.muted = value;
         for (const listener of listeners) listener(value);
@@ -263,7 +296,7 @@ export function mount({root, overRoot = null, heroEl, overEl = overRoot, surface
     muted = value;
     if (ready) send({type: 'mute', muted});
     onMute(value);
-  });
+  }, {isTV, prewarm});
 
   function moved(event) {
     if (running) pointerEvent = event;
