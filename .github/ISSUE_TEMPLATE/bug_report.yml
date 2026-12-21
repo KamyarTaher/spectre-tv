@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible problem with a local library or launcher.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security issue, use **Security → Report a vulnerability** instead.
+        Use synthetic filenames. Remove personal data, private paths, addresses and credentials.
+  - type: input
+    id: revision
+    attributes:
+      label: Spectre TV revision
+      description: Give the commit or version you tested.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS, Docker or Python version, FFmpeg version and browser or launcher.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the container and codecs for playback problems. Use synthetic media.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected and what happened. Include only redacted errors.
+    validations:
+      required: true

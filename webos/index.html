@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920, height=1080, initial-scale=1.0">
+  <title>Spectre TV</title>
+  <style>
+    body { margin:0; background:#0c0d10 url(splash.png) center / cover no-repeat; color:white;
+           font:30px "Helvetica Neue",Arial,sans-serif; height:100vh; display:flex; justify-content:center;
+           align-items:flex-end; text-align:center }
+    form { padding:0 40px 90px }
+    label, p { display:block; margin:18px 0 }
+    p { color:#e0e2eb; font-size:25px; height:34px }
+    input, button { padding:18px 25px; border:0; border-radius:10px; font:inherit }
+    input { color:white; background:#252831; width:640px }
+    button { margin-left:18px; font-weight:bold; cursor:pointer }
+    :focus { outline:4px solid #ff263d; outline-offset:5px }
+  </style>
+</head>
+<body>
+  <form id="connect">
+    <label for="address">Spectre TV server URL</label>
+    <input id="address" type="text" autocomplete="url" placeholder="http://media:8092" required>
+    <button type="submit">Connect</button>
+    <p id="status" role="status"></p>
+  </form>
+  <script src="launcher.js"></script>
+</body>
+</html>

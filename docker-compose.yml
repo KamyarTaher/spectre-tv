@@ -1,0 +1,28 @@
+services:
+  spectre:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8092:8092"
+    environment:
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      SPECTRE_SCAN_INTERVAL: ${SPECTRE_SCAN_INTERVAL:-300}
+      # SPECTRE_VAAPI_DEVICE: /dev/dri/renderD128
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8092/api/health', timeout=3)"]
+      interval: 15s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - ${SPECTRE_MEDIA_DIR:-./media}:/media:ro
+      - state:/state
+    # Optional Intel acceleration on Linux. Also enable SPECTRE_VAAPI_DEVICE above.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "${RENDER_GID}"
+volumes:
+  state:

@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement for a local household library.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read the scope in **CONTRIBUTING.md** first. Keep examples synthetic and omit personal data.
+        For security issues, use **Security → Report a vulnerability**.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the current behavior and which client or workflow it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Explain what should change and how you would check that it works.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Mention any existing workarounds and their limits.

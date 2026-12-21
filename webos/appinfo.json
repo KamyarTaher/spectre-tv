@@ -1,0 +1,15 @@
+{
+  "id": "dev.spectretv.launcher",
+  "version": "1.0.0",
+  "vendor": "Spectre TV Contributors",
+  "type": "web",
+  "main": "index.html",
+  "title": "Spectre TV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "splashBackground": "splash.png",
+  "bgColor": "#000000",
+  "iconColor": "#000000",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true
+}

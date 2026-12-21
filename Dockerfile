@@ -1,0 +1,19 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN set -eu; driver=""; if [ "$(dpkg --print-architecture)" = amd64 ]; then driver=intel-media-va-driver; fi; \
+    apt-get update && apt-get install -y --no-install-recommends ffmpeg $driver \
+    && apt-get clean \
+    && useradd --system --uid 10001 --create-home spectre \
+    && install -d -o spectre -g spectre /state
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY LICENSE ./
+COPY server/ server/
+COPY web/tv/ web/tv/
+USER spectre
+ENV SPECTRE_STATE_DIR=/state SPECTRE_MEDIA_DIR=/media
+# The bridge needs a container listener. Compose publishes only on host loopback.
+ENV SPECTRE_HOST=0.0.0.0
+EXPOSE 8092
+CMD ["python", "-m", "server.app"]

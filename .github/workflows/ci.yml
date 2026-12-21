@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install -r requirements-dev.txt
+      - run: ruff check --select F,E9 server scripts tests
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/spotlight.py validate --published
+      - name: Build the webOS launcher
+        run: |
+          python3 webos/build_ipk.py
+          test -s webos/build/spectre-tv.ipk
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/ui.test.mjs
+      - run: npm run typecheck
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t spectre-tv:ci .
+      - name: Check loopback health and container user
+        run: |
+          container=$(docker run -d -p 127.0.0.1:8092:8092 spectre-tv:ci)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          http_code=$(curl --silent --show-error --fail --retry 15 --retry-all-errors \
+            --retry-delay 1 --max-time 3 --output /dev/null --write-out '%{http_code}' \
+            http://127.0.0.1:8092/api/health)
+          test "$http_code" = 200
+          test "$(docker exec "$container" id -u)" = 10001
+
+  macos-launcher:
+    # GitHub retired macos-14 on 2026-11-02.
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build a clean macOS bundle
+        run: |
+          bundle="macos/build/Spectre TV.app"
+          mkdir -p "$bundle"
+          touch "$bundle/stale"
+          bash macos/build.sh
+          test -x "$bundle/Contents/MacOS/SpectreTV"
+          test ! -e "$bundle/stale"

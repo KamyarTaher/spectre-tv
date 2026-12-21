@@ -1,0 +1,34 @@
+# Contributing to Spectre TV
+
+## Scope and non-goals
+
+Contributions should improve playback, accessibility, launchers or catalog features for a local household library. Custom [Source adapters](server/sources/base.py) must expose stable keys and resolve them to absolute local paths. Recheck availability and containment at playback time.
+
+Keep scrapers, indexers, private tracker integrations and copyrighted media out of the repository. Use plain JavaScript modules and CSS. Frontend frameworks, bundlers, `backdrop-filter` and `:has()` are out of scope. Animate only `transform` and `opacity`.
+
+## Setup and checks
+
+Use Python 3.11 or 3.12, Node.js 22 and FFmpeg 5.1 or newer with FFprobe, libx264, AAC and libmp3lame. From the repository root, run
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+npm ci --ignore-scripts
+ruff check --select F,E9 server scripts tests
+python -m unittest discover -s tests -v
+node --test tests/ui.test.mjs
+npm run typecheck
+python scripts/spotlight.py validate --published
+python3 webos/build_ipk.py
+```
+
+For launcher changes on macOS, run `bash macos/build.sh`. For container changes, follow the [Compose quick start](README.md#docker-compose) and check `http://127.0.0.1:8092/api/health`.
+
+## Pull requests
+
+Describe the problem, the change and how you tested it. Add a regression test for bug fixes. Use synthetic fixtures or Creative Commons (CC) fixtures licensed for redistribution. Document the source, license and required attribution for any CC asset. Keep private paths, credentials, watch history, personal details and generated builds out of patches and screenshots.
+
+Treat Spotlight scenes as trusted executable code. Review the entire module, stylesheet, manifest and assets before running a contributed package locally or publishing it. The validator executes scene code. Check asset provenance, network access, resource limits and cleanup by hand. Keep scenes within the documented [worker API](web/tv/types.d.ts). After review, run `python scripts/spotlight.py build-registry`, inspect the registry diff and repeat validation.
+
+Report security concerns privately using [SECURITY.md](SECURITY.md).

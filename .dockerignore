@@ -1,0 +1,11 @@
+**
+!LICENSE
+!requirements.txt
+!server/
+!server/**
+!web/
+!web/tv/
+!web/tv/**
+**/__pycache__
+**/*.pyc
+**/.DS_Store
