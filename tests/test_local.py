@@ -367,7 +367,24 @@ class LibraryTests(unittest.TestCase):
         ):
             client = self.app().test_client()
         self.assertEqual(client.get("/api/tv/bootstrap").json["library_count"], 1)
-        self.assertIsNone(core.growing)
+        self.assertEqual(core.extras, [])
+
+    def test_a_named_module_adds_its_films_and_a_broken_one_only_a_warning(self):
+        self.file("Movies/Example.mkv")
+        self.file("sticks/blue/Harbor (2020).mkv")
+        with (
+            patch.dict(os.environ, SPECTRE_SOURCES="examples.usb_sticks, no.such.module", USB_MOUNTS=str(self.root / "sticks")),
+            self.assertLogs("server.core", "WARNING") as logs,
+        ):
+            client = self.app().test_client()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("no.such.module", logs.output[0])
+        titles = {c["title"] for r in client.get("/api/tv/home").json["rows"] for c in r["items"]}
+        self.assertEqual(titles, {"Example", "Harbor"})
+        self.assertEqual(client.get("/api/tv/search?q=harbor").json["results"][0]["year"], 2020)
+        (self.root / "sticks/blue/Harbor (2020).mkv").unlink()
+        tv_library.scan(lookup=False, only_transfers=True)
+        self.assertEqual(client.get("/api/tv/search?q=harbor").json["results"], [])
 
     def test_a_metadata_outage_keeps_local_playback_and_search(self):
         self.file("Movies/Travel {tmdb-9}.mp4")
@@ -402,7 +419,7 @@ class LibraryTests(unittest.TestCase):
             )
         ]
         with (
-            patch.object(core, "growing", source),
+            patch.object(core, "extras", [("fixture", source)]),
             patch.object(core.source, "scan", side_effect=AssertionError),
         ):
             tv_library.scan(lookup=False, only_transfers=True)

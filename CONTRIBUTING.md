@@ -23,7 +23,7 @@ python scripts/spotlight.py validate --published
 python3 webos/build_ipk.py
 ```
 
-Tests that use the public piece reader run when the optional spectre-lt 0.4 client is installed. The fixtures use a local simulated daemon.
+Tests that use the public piece reader run when the optional spectre-lt client is installed. The fixtures use a local simulated daemon.
 
 For launcher changes on macOS, run `bash macos/build.sh`. For container changes, follow the [Compose quick start](README.md#docker-compose) and check `http://127.0.0.1:8092/api/health`.
 

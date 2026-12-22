@@ -83,6 +83,26 @@ jobs:
           curl --fail --silent http://127.0.0.1:8092/api/tv/bootstrap
           curl --fail --silent http://127.0.0.1:8092/api/tv/stream/health
           test "$(docker exec "$container" id -u)" = 10001
+      - name: Start both containers and let them meet
+        run: |
+          mkdir -p media/Movies media/Series torrents
+          compose="docker compose -f docker-compose.yml -f docker-compose.downloads.yml"
+          trap '$compose logs --tail 40; $compose down --volumes' EXIT
+          $compose up --build --detach --wait --wait-timeout 180
+          $compose exec -T spectre python -c "
+          import os, time
+          import spectre_lt
+          for _ in range(40):
+              try:
+                  assert spectre_lt.RpcClient(os.environ['SPECTRE_LT_SOCK']).call('health')['ok']
+                  break
+              except OSError:
+                  time.sleep(.5)
+          else:
+              raise SystemExit('The server cannot reach the daemon')
+          from server.sources.spectre_lt import create_source
+          assert list(create_source().scan()) == []
+          "
 
   macos-launcher:
     # GitHub retired macos-14 on 2026-11-02.

@@ -380,7 +380,7 @@ class PlayerHTTP(unittest.TestCase):
             ("STATE", settings.state),
             ("settings", settings),
             ("source", None),
-            ("growing", source),
+            ("extras", [("fixture", source)]),
         ):
             self.enterContext(patch.object(core, field, value))
         self.enterContext(patch.object(tv_library, "_entries", {}))

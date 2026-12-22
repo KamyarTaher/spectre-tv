@@ -208,7 +208,7 @@ def main(source=None):
         threading.Thread(target=manager.supervise, name="stream-supervisor", daemon=True),
         threading.Thread(target=tv_library.refresh, args=(stopped,), daemon=True),
     ]
-    if core.growing:
+    if any(extra.live for _, extra in core.extras):
         tasks.append(threading.Thread(target=tv_library.refresh_transfers, args=(stopped,), daemon=True))
     app.extensions["services"] = tasks
     try:
@@ -222,6 +222,8 @@ def main(source=None):
         stopped.set()
         tv_library.changed.set()
         tv_thumbs.stop()
+        for _, extra in core.extras:
+            extra.close()
         manager.stop_all()
         if tasks[0].is_alive():
             media.shutdown()

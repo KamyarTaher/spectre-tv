@@ -8,7 +8,9 @@ RUN set -eu; driver=""; if [ "$(dpkg --print-architecture)" = amd64 ]; then driv
     && install -d -o spectre -g spectre /state
 WORKDIR /app
 COPY requirements.txt .
+# The spectre-lt client is a few small files. Its daemon runs in a container of its own.
 RUN pip install --no-cache-dir -r requirements.txt 'yt-dlp>=2025.10.22' \
+        https://github.com/KamyarTaher/spectre-lt/archive/refs/tags/v0.4.1.tar.gz \
     && ffmpeg -hide_banner -h full 2>&1 | grep -q -- '-readrate_initial_burst'
 COPY LICENSE ./
 COPY server/ server/

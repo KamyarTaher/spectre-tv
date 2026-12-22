@@ -1,0 +1,35 @@
+# Watch a video while it downloads. Start it together with the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.downloads.yml up --build
+services:
+  spectre:
+    depends_on:
+      - downloads
+    environment:
+      SPECTRE_TORRENTS_DIR: /torrents
+      SPECTRE_LT_SOCK: /run/spectre-lt/ctl.sock
+      SPECTRE_LT_DATA_DIR: /data/downloads
+    volumes:
+      - ${SPECTRE_TORRENTS:-./torrents}:/torrents:ro
+      - downloads:/data:ro
+      - downloads-socket:/run/spectre-lt
+  downloads:
+    build: https://github.com/KamyarTaher/spectre-lt.git#v0.4.1
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    volumes:
+      - downloads:/data
+      - downloads-state:/var/lib/spectre-lt
+      - downloads-socket:/run/spectre-lt
+    # It finds other people without this. An open port lets them find it too.
+    # ports:
+    #   - "6881:6881/tcp"
+    #   - "6881:6881/udp"
+volumes:
+  downloads:
+  downloads-state:
+  downloads-socket:
