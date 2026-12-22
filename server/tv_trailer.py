@@ -654,6 +654,41 @@ def flow(key):
     return None, None
 
 
+def announce(head, seconds):
+    """Write the whole length into the opening of a trailer that is still arriving. Without it a television takes
+    what has come so far for all of it, and stops there."""
+    at = moov = 0
+    while at + 8 <= len(head):
+        size = int.from_bytes(head[at:at + 4], 'big')
+        if head[at + 4:at + 8] == b'moov':
+            moov = at
+            break
+        if size < 8:
+            break
+        at += size
+    end = moov + int.from_bytes(head[moov:moov + 4], 'big')
+    if not seconds or not moov or end > len(head):
+        return head
+    scale = mvex = 0
+    at = moov + 8
+    while at + 8 <= end:
+        size, kind = int.from_bytes(head[at:at + 4], 'big'), head[at + 4:at + 8]
+        if size < 8:
+            return head
+        if kind == b'mvhd':
+            at_scale = at + (28 if head[at + 8] else 20)
+            scale = int.from_bytes(head[at_scale:at_scale + 4], 'big')
+        elif kind == b'mvex':
+            mvex = at
+        at += size
+    if not scale or not mvex or head[mvex + 12:mvex + 16] == b'mehd':
+        return head
+    box = b'\0\0\0\x14mehd\1\0\0\0' + int(seconds * scale).to_bytes(8, 'big')
+    grown = lambda a: (int.from_bytes(head[a:a + 4], 'big') + len(box)).to_bytes(4, 'big')
+    return (head[:moov] + grown(moov) + head[moov + 4:mvex] + grown(mvex) + head[mvex + 4:mvex + 8]
+            + box + head[mvex + 8:])
+
+
 def load():
     """Reuse complete trailers after a restart."""
     ROOT.mkdir(parents=True, exist_ok=True)

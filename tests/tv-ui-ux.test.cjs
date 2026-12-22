@@ -2793,6 +2793,23 @@ function trailerScreen({resolve, webos = true, clock, agent} = {}) {
 const version = (extra = {}) => ({ok: true, key: 'enKey00001', voice: 'English', duration: 143, here: true,
   stream_url: '/api/tv/stream/trailer/enKey00001.mp4', live_url: '/api/tv/stream/trailer/enKey00001.live.mp4', ...extra});
 
+test('a television that ignores the place in the address is brought there', async () => {
+  const t = trailerScreen({resolve: body => version({here: body.until === 'ready'})});
+  t.ui.openTrailer(t.film);
+  await flush();
+  assert.match(t.video.src, /live\.mp4$/);
+  t.video.currentTime = 5;
+  t.video.emit('ended');
+  await flush();
+  assert.match(t.video.src, /Key00001\.mp4#t=5\.00$/);
+  t.video.currentTime = .2;
+  t.video.emit('timeupdate');
+  assert.equal(t.video.currentTime, 5);
+  t.video.currentTime = 6;
+  t.video.emit('timeupdate');
+  assert.equal(t.video.currentTime, 6, 'only once');
+});
+
 test('a trailer covers the video plane until its first frame, then shows controls that fade', async () => {
   const t = trailerScreen();
   t.ui.openTrailer(t.film);

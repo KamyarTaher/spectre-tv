@@ -308,6 +308,8 @@ class TestRangedFetch(TrailerCase):
             self.assertEqual((r.status, r.headers['Content-Type'], r.headers['Content-Length']), (200, 'video/mp4', None))
             first = r.read(30_000)
             self.assertIn(b'moof', first)
+            length, clock = first[first.index(b'mehd') + 8:], first[first.index(b'mvhd') + 16:]
+            self.assertEqual(int.from_bytes(length[:8], 'big') / int.from_bytes(clock[:4], 'big'), 12, 'a television stops where the length says so')
             self.assertEqual(self.kept(), [], 'the rest has not even left YouTube')
             self.gate.set()
             self.assertAlmostEqual(self.duration(first + r.read()), 12, delta=.3)

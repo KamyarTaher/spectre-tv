@@ -3261,6 +3261,7 @@
 
   function playTrailer(open, from = 0, paused = false) {
     const video = $('#trailer-video');
+    open.from = open.live ? 0 : from;
     video.src = open.live ? open.version.live_url : open.version.stream_url + (from ? '#t=' + from.toFixed(2) : '');
     if (paused) return video.load();
     video.play().catch(() => {
@@ -3338,7 +3339,15 @@
     });
     video.addEventListener('waiting', () => overlay.classList.add('waiting'));
     video.addEventListener('pause', () => { syncTrailer(); wakeTrailer(); });
-    video.addEventListener('timeupdate', () => { if (overlay.classList.contains('hud')) syncTrailer(); });
+    video.addEventListener('timeupdate', () => {
+      // An LG says it starts at the place in the address, then plays from the beginning.
+      if (trailer?.from && video.currentTime && !video.seeking) {
+        const {from} = trailer;
+        trailer.from = 0;
+        if (video.currentTime < from - 1) video.currentTime = from;
+      }
+      if (overlay.classList.contains('hud')) syncTrailer();
+    });
     // The link was cut. Carry on from the same second with the whole file, and ask for that one only once more.
     const resume = open => {
       open.retried = !open.live;

@@ -1883,10 +1883,12 @@ class Handler(BaseHTTPRequestHandler):
             for name, value in (('Content-Type', 'video/mp4'), ('Transfer-Encoding', 'chunked'), ('Cache-Control', 'no-store')):
                 self.send_header(name, value)
             self.end_headers()
-            self.started = True
+            self.started = opening = True
             while self.command != 'HEAD':
                 over = job.done.is_set()        # Asked before reading: what came in between is not missed.
                 data = live.read(256 << 10)
+                if opening and data:
+                    data, opening = tv_trailer.announce(data, (job.entry or {}).get('duration')), False
                 if data:
                     self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
                 elif over:
