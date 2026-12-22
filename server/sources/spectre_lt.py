@@ -2,13 +2,17 @@
 
 import base64
 from dataclasses import dataclass, replace
+import importlib.util
 import logging
 import math
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import sys
 import threading
+import time
 
 from . import local
 from .base import Source, file_identity
@@ -67,6 +71,8 @@ class _Video:
 
 
 class SpectreLTSource(Source):
+    live = True
+
     def __init__(self, folder, config, client):
         self.folder = folder
         self.root = config.data_dir.resolve()
@@ -77,6 +83,29 @@ class SpectreLTSource(Source):
         self._offline = False
         self._rate = ""    # Unknown: an earlier server may have left its own.
         self._pacing = threading.Lock()
+        self._daemon = None
+        self._started = float("-inf")
+
+    def _start_daemon(self):
+        """Run the daemon beside the server. Whoever names a socket runs their own."""
+        if os.getenv("SPECTRE_LT_SOCK") or importlib.util.find_spec("libtorrent") is None:
+            return False
+        if self._daemon is None or self._daemon.poll() is not None:
+            if time.monotonic() - self._started < 30:
+                return False    # It has just failed, and its own message says why.
+            self._started = time.monotonic()
+            log.info("Starting the spectre-lt daemon")
+            self._daemon = subprocess.Popen([sys.executable, "-m", "spectre_lt.daemon", "--log-level", "WARNING"],
+                                            stdin=subprocess.DEVNULL, start_new_session=True)
+        return time.monotonic() - self._started < 15
+
+    def close(self):
+        if self._daemon and self._daemon.poll() is None:
+            self._daemon.terminate()
+            try:
+                self._daemon.wait(15)    # It saves what it has.
+            except subprocess.TimeoutExpired:
+                self._daemon.kill()
 
     def _descriptor(self, path):
         limit = 4 * 1024**2 if path.suffix.lower() == ".torrent" else 16384
@@ -173,9 +202,11 @@ class SpectreLTSource(Source):
                         entries.append(entry)
                         videos[entry.key] = video
         except (OSError, ValueError, TypeError) as exc:
-            if not self._offline:
-                log.warning("Cannot reach the spectre-lt daemon (%s). Check SPECTRE_LT_SOCK.", type(exc).__name__)
-            self._offline = True
+            starting = self._start_daemon()
+            if not self._offline and not starting:
+                log.warning("Cannot reach the spectre-lt daemon (%s). Install libtorrent, or start the daemon and check SPECTRE_LT_SOCK.",
+                            type(exc).__name__)
+            self._offline = not starting
             self._rate = ""
             self._videos = {}
             return

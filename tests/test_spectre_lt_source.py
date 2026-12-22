@@ -231,6 +231,23 @@ class SocketSource(Fixture):
         self.assertEqual(self.source.resolve(entry), self.movie)
         self.assertEqual(len(self.calls("detach")), 1)
 
+    def test_the_daemon_runs_beside_the_server_unless_a_socket_is_named(self):
+        self.sock.unlink()
+        module = "server.sources.spectre_lt."
+        with patch(module + "importlib.util.find_spec", return_value=True), patch(module + "subprocess.Popen") as run:
+            with self.assertLogs("server.sources.spectre_lt", "WARNING"):
+                self.assertFalse(list(self.source.scan()))
+            run.assert_not_called()
+            self.source._offline = False
+            del os.environ["SPECTRE_LT_SOCK"]
+            with self.assertNoLogs("server.sources.spectre_lt", "WARNING"):
+                self.assertFalse(list(self.source.scan()))
+                run.return_value.poll.return_value = None
+                self.assertFalse(list(self.source.scan()))
+            run.assert_called_once()
+            self.source.close()
+            run.return_value.terminate.assert_called_once()
+
     def test_playback_gets_the_line_and_gives_it_back(self):
         def rate(playing):
             before = len(self.calls("set_throttle"))
@@ -268,7 +285,7 @@ class SocketSource(Fixture):
         movies.mkdir()
         (movies / "Local.mp4").write_bytes(self.payload)
         with patch.object(core, "source", LocalFolderSource(movies, self.root / "series")), \
-                patch.object(core, "growing", self.source), patch.object(tv_library, "_entries", {}):
+                patch.object(core, "extras", [("spectre_lt", self.source)]), patch.object(tv_library, "_entries", {}):
             self.assertEqual(tv_library.scan(lookup=False), 2)
             transfer, = tv_library.downloads()
             self.assertEqual((transfer["progress"], transfer["speed"], transfer["size"]), (25, 17, 8))

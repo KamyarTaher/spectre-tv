@@ -85,21 +85,47 @@ Each integration can be turned off independently. Restart the server after chang
 - **IntroDB** can fill missing chapter markers using the show’s IMDb ID, season and episode. Set `SPECTRE_INTRODB=0` to rely on chapters in the file.
 - **Trailers** use yt-dlp and FFmpeg. Install with `python -m pip install -U yt-dlp` in the same environment. The Docker image includes it. Availability depends on YouTube and your region. Set `SPECTRE_TRAILERS=0` to disable trailer lookup and serving.
 - **spectre-lt** can play a video while it arrives. It is off unless you set `SPECTRE_TORRENTS_DIR`. See [Watch while it downloads](#watch-while-it-downloads).
+- **Your own source** adds videos from anywhere else. See [Write your own module](#write-your-own-module).
 
 ## Watch while it downloads
 
-[spectre-lt](https://github.com/KamyarTaher/spectre-lt) is a separate daemon that downloads a torrent and lets a player read any part of it at once. Install it in the same environment and start it beside the server. It needs libtorrent 2.0 or newer: `python -m pip install libtorrent`, or `apt install python3-libtorrent` with an environment made by `python3 -m venv --system-site-packages .venv`.
+[spectre-lt](https://github.com/KamyarTaher/spectre-lt) downloads a torrent and lets the player read any part of it at once. Two lines add it.
 
 ```sh
-python -m pip install "spectre-lt @ git+https://github.com/KamyarTaher/spectre-lt@v0.4.1"
-mkdir -p torrents
-spectre-lt &
+python -m pip install -r requirements-downloads.txt
 SPECTRE_TORRENTS_DIR=torrents python -m server.app
 ```
 
-Put your own `.torrent` files, or text files ending in `.magnet`, in that folder. The titles appear within seconds, play while they arrive and stay in the library afterwards. The daemon shares what it downloads with other people, so use only what you may receive and share, such as [Blender's open films](https://studio.blender.org/films/). Spectre TV does not search for these files.
+With Docker, use the second Compose file as well.
 
-Both processes must see the same socket and data folder. Set `SPECTRE_LT_SOCK` and `SPECTRE_LT_DATA_DIR` for both if you change the defaults. Without the daemon its titles are missing and your folders keep working. The Compose setup runs the folders only.
+```sh
+docker compose -f docker-compose.yml -f docker-compose.downloads.yml up --build
+```
+
+Put your own `.torrent` files, or text files ending in `.magnet`, in the `torrents` folder. To try it, take one of Blender's open films.
+
+```sh
+mkdir -p torrents
+curl -o torrents/sintel.torrent https://webtorrent.io/torrents/sintel.torrent
+```
+
+The title appears within seconds, plays while it arrives and stays in the library afterwards. The daemon shares what it downloads with other people. Spectre TV does not search for torrents.
+
+Spectre TV starts the daemon and stops it with the server. To run your own, set `SPECTRE_LT_SOCK` to its socket and `SPECTRE_LT_DATA_DIR` to its folder. Finished videos are in `~/.local/share/spectre-lt/downloads` unless you choose another place. Without the daemon its titles are missing and your folders keep working.
+
+## Write your own module
+
+A source tells Spectre TV which videos exist and where each one is. It is one Python file with two methods. [This example](examples/usb_sticks.py) lists the films on USB sticks. Name yours in `SPECTRE_SOURCES`, and several with commas between them.
+
+```sh
+SPECTRE_SOURCES=examples.usb_sticks python -m server.app
+```
+
+Titles, posters, subtitles, history and the player then work as for any other film. The [contract](server/sources/base.py) is short, and [spectre_lt.py](server/sources/spectre_lt.py) shows a source whose videos are still arriving. A module runs with the rights of the server, so install only what you trust.
+
+## What comes next
+
+An app for Android TV and Google TV is next, then other televisions. Phones, tablets and computers already work in their browser.
 
 ## Playback and limits
 

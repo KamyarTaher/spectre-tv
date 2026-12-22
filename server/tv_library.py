@@ -78,12 +78,17 @@ def _sources(only_transfers):
     elif core.source:
         for entry in core.source.scan():
             yield core.source, 'library:' + entry.key, entry
-    if core.growing:
+    for name, extra in core.extras:
+        if only_transfers and not extra.live:
+            for key, (adapter, entry, _, _) in _entries.items():
+                if adapter is extra:
+                    yield adapter, key, entry
+            continue
         try:
-            for entry in core.growing.scan():
-                yield core.growing, 'optional:' + entry.key, entry
-        except (OSError, ValueError, RuntimeError):
-            logging.getLogger(__name__).warning('Could not read optional source')
+            for entry in extra.scan():
+                yield extra, f'optional:{name}:{entry.key}', entry
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Could not read the source %s (%s)', name, type(exc).__name__)
 
 
 def scan(lookup=True, stop=None, *, only_transfers=False):
@@ -458,7 +463,7 @@ def _snapshot_entry(key):
     pair = _entries.get(key)
     # The optional source publishes checked identities every three seconds.
     # Browsing hundreds of titles must never require one RPC per file.
-    return pair and (pair[0] is core.growing or pair[1].progress < 1)
+    return pair and (pair[0].live or pair[1].progress < 1)
 
 
 def _present(rows):

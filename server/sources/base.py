@@ -47,7 +47,12 @@ class PieceFile(Protocol):
 
 
 class Source(ABC):
-    """Implement both methods. Scans can overlap playback, so avoid mutable cursors."""
+    """Implement scan and resolve. Scans can overlap playback, so avoid mutable cursors.
+
+    A module named in SPECTRE_SOURCES provides create_source(), which returns one of these or None.
+    """
+
+    live = False  # Whether titles come and grow by themselves. Such a source is scanned every few seconds.
 
     @abstractmethod
     def scan(self) -> Iterable[Entry]:
@@ -62,3 +67,6 @@ class Source(ABC):
 
     def pace(self, playing: dict) -> None:
         """Share the network with playback. Empty when nothing plays. Must return at once and never raise."""
+
+    def close(self) -> None:
+        """The server stops."""

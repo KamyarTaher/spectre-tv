@@ -1,6 +1,7 @@
 """Shared configuration, HTTP sessions and locks for a single household."""
 import contextlib
 import fcntl
+import importlib
 import logging
 import os
 import time
@@ -14,22 +15,26 @@ from .sources import LocalFolderSource
 settings = Settings.from_env()
 STATE = settings.state
 source = LocalFolderSource(settings.movies, settings.series)
-growing = None
+extras = []    # (name, source) beside the folders, in the order they were named
 
 
 def configure(config, adapter=None):
-    global settings, STATE, source, growing
+    global settings, STATE, source, extras
     settings = config
     STATE = config.state
     source = adapter if adapter is not None else (
         LocalFolderSource(config.movies, config.series) if config.local else None)
-    growing = None
+    extras = []
+    names = [name.strip() for name in os.getenv('SPECTRE_SOURCES', '').split(',') if name.strip()]
     if os.getenv('SPECTRE_TORRENTS_DIR'):
+        names.insert(0, 'server.sources.spectre_lt')
+    for name in dict.fromkeys(names):
         try:
-            from .sources.spectre_lt import create_source
-            growing = create_source()
-        except (ImportError, OSError, ValueError, RuntimeError):
-            logging.getLogger(__name__).warning('Optional spectre-lt source unavailable. Check its installation and socket.')
+            extra = importlib.import_module(name).create_source()
+            if extra is not None:
+                extras.append((name.rpartition('.')[2], extra))
+        except Exception as exc:    # One broken module must not take the library away.
+            logging.getLogger(__name__).warning('Source %s is unavailable (%s: %s)', name, type(exc).__name__, exc)
 
 
 def http_session(local, pool=4):
@@ -67,9 +72,11 @@ def stream_active():
 
 
 def pace():
-    """Tell the source of growing videos what is playing. Called at each change and every few seconds."""
-    if growing is not None:
-        growing.pace(stream_active())
+    """Tell the sources what is playing. Called at each change and every few seconds."""
+    if extras:
+        playing = stream_active()
+        for _, extra in extras:
+            extra.pace(playing)
 
 
 def picture_busy():
