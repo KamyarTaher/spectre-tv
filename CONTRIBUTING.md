@@ -2,13 +2,13 @@
 
 ## Scope and non-goals
 
-Contributions should improve playback, accessibility, launchers or catalog features for a local household library. Custom [Source adapters](server/sources/base.py) must expose stable keys and resolve them to absolute local paths. Recheck availability and containment at playback time.
+Contributions should improve playback, accessibility, launchers or catalog features for a local household library. Custom [Source adapters](server/sources/base.py) must expose stable keys and resolve them to absolute local paths or open piece readers. Recheck availability and containment at playback time.
 
-Keep scrapers, indexers, private tracker integrations and copyrighted media out of the repository. Use plain JavaScript modules and CSS. Frontend frameworks, bundlers, `backdrop-filter` and `:has()` are out of scope. Animate only `transform` and `opacity`.
+Keep external media discovery services, indexers and unlicensed media out of the repository. Use plain JavaScript modules and CSS. Frontend frameworks, bundlers, `backdrop-filter` and `:has()` are out of scope. Animate only `transform` and `opacity`.
 
 ## Setup and checks
 
-Use Python 3.11 or 3.12, Node.js 22 and FFmpeg 5.1 or newer with FFprobe, libx264, AAC and libmp3lame. From the repository root, run
+Use Python 3.11 or 3.12, Node.js 22 and FFmpeg 6.1 or newer with FFprobe, libx264, AAC and libmp3lame. From the repository root, run
 
 ```sh
 python3 -m venv .venv
@@ -17,11 +17,13 @@ python -m pip install -r requirements-dev.txt
 npm ci --ignore-scripts
 ruff check --select F,E9 server scripts tests
 python -m unittest discover -s tests -v
-node --test tests/ui.test.mjs
+npm test
 npm run typecheck
 python scripts/spotlight.py validate --published
 python3 webos/build_ipk.py
 ```
+
+Tests that use the public piece reader run when the optional spectre-lt 0.4 client is installed. The fixtures use a local simulated daemon.
 
 For launcher changes on macOS, run `bash macos/build.sh`. For container changes, follow the [Compose quick start](README.md#docker-compose) and check `http://127.0.0.1:8092/api/health`.
 

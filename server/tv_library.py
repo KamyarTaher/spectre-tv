@@ -1,171 +1,650 @@
-"""Map source entries to stable public IDs. Swap complete snapshots on rescan."""
-
-from dataclasses import dataclass
-import difflib
+"""Index local media and keep playback history separate from the files."""
 import hashlib
+import datetime
+import json
 import logging
-from pathlib import Path
-import threading
-import unicodedata
 import re
+import stat
+import threading
+import time
+import unicodedata
+from pathlib import Path
 
-from .sources import Entry, Source
+from . import core, tv_db
+from .config import LANGUAGE
 from .sources.base import file_identity
-from . import tv_catalog, tv_stream_media
+
+LOCAL_ID = 1 << 48
+_SCAN_LOCK = threading.Lock()
+changed = threading.Event()
+_entries = {}
+TICKS = 10_000_000
+GLANCE_SECONDS = 120
+INDEX_CACHE_TTL = 2.0
+_INDEX_LOCK = threading.Lock()
+_INDEX_CACHE = {'key': None, 'until': 0.0, 'files': (), 'data': None}
+
+
+def invalidate_index():
+    with _INDEX_LOCK:
+        _INDEX_CACHE['key'] = None
+        _INDEX_CACHE['data'] = None
 
 
 def norm(name):
-    plain = unicodedata.normalize("NFKD", name or "")
-    return " ".join(re.findall(r"[^\W_]+", "".join(c for c in plain if not unicodedata.combining(c)).casefold()))
+    plain = unicodedata.normalize('NFKD', name or '')
+    return ' '.join(re.findall(r'[^\W_]+', ''.join(c for c in plain if not unicodedata.combining(c)).casefold()))
 
 
-def identifier(text):
-    return hashlib.sha256(text.encode()).hexdigest()[:32]
+def target(body):
+    mt, tid = body.get('media_type'), body.get('tmdb_id')
+    s, e = (body.get('season', 1), body.get('episode', 1)) if mt == 'tv' else (0, 0)
+    if mt not in ('movie', 'tv') or any(type(v) is not int or not 0 <= v < 2**53 for v in (tid, s, e)) or not tid or (mt == 'tv' and not e):
+        raise ValueError('Invalid movie or episode')
+    return mt, tid, s, e
 
 
-@dataclass(frozen=True)
-class Snapshot:
-    entries: dict[str, Entry]
-    groups: dict[str, list[tuple[str, Entry]]]
-    parents: dict[str, str]
-
-    def group(self, key):
-        if key in self.groups:
-            return key
-        if key not in self.parents:
-            raise FileNotFoundError
-        return self.parents[key]
-
-    def next_episode(self, key):
-        entry = self.entries.get(key)
-        if not entry or entry.media_type != "tv":
-            return None
-        for candidate, other in self.groups[self.parents[key]]:
-            if (other.season, other.episode) > (entry.season, entry.episode):
-                return dict(id=candidate, season=other.season, episode=other.episode, title=other.title)
-        return None
+def _identify(mt, title, year, lookup, known_ids):
+    cache = 'library:' + json.dumps([mt, norm(title), year])
+    known = known_ids.get(cache)
+    if known or not lookup:
+        return known
+    from .tv_catalog import tmdb_get
+    params = {'query': title, 'language': LANGUAGE}
+    if year:
+        params['year' if mt == 'movie' else 'first_air_date_year'] = year
+    matches = tmdb_get('/search/' + mt, params, ttl=86400)['results']
+    for row in matches:
+        date = row.get('release_date') or row.get('first_air_date') or ''
+        if year and date and date[:4] != str(year):
+            continue
+        if any(norm(title) == norm(row.get(k)) for k in ('title', 'name', 'original_title', 'original_name')):
+            tv_db.kv_set(cache, row['id'])
+            return row['id']
 
 
-def summarize(members, progress):
-    """Continue the last unfinished episode or advance to the following episode."""
-    latest = max(range(len(members)), key=lambda i: progress.get(members[i][0], {}).get("updated", 0))
-    recent = progress.get(members[latest][0], {})
-    index = latest
-    if recent.get("ended") and latest + 1 < len(members):
-        index += 1
-    key, entry = members[index]
-    state = progress.get(key, {})
-    return dict(play_id=key, season=entry.season, episode=entry.episode,
-                position=0 if state.get("ended") else state.get("position", 0),
-                duration=state.get("duration", 0), ended=bool(state.get("ended")),
-                updated=recent.get("updated", 0))
+def _local_id(entry):
+    # Keep IDs exactly representable in JavaScript and separate from TMDB IDs.
+    name = entry.key if entry.media_type == 'movie' else f'tv:{norm(entry.title)}:{entry.year}'
+    return LOCAL_ID + int.from_bytes(hashlib.sha256(name.encode()).digest()[:6], 'big')
 
 
-class Library:
-    def __init__(self, source: Source, db, *, metadata=False):
-        self.source = source
-        self.db = db
-        self.metadata = db.metadata() if metadata else {}
-        self.changed = threading.Event()
-        self._scan_lock = threading.Lock()
-        self.scan()
+def _sources(only_transfers):
+    if only_transfers:
+        # A transfer status update must not walk both folders again.
+        for key, (adapter, entry, _, _) in _entries.items():
+            if adapter is core.source:
+                yield adapter, key, entry
+    elif core.source:
+        for entry in core.source.scan():
+            yield core.source, 'library:' + entry.key, entry
+    if core.growing:
+        try:
+            for entry in core.growing.scan():
+                yield core.growing, 'optional:' + entry.key, entry
+        except (OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).warning('Could not read optional source')
 
-    def scan(self):
-        with self._scan_lock:
-            entries, groups, parents = {}, {}, {}
-            for entry in self.source.scan():
-                key = identifier("file:" + entry.key)
-                if key in entries:
-                    raise ValueError("Duplicate source key")
-                group = key
-                if entry.media_type == "tv":
-                    group = identifier(f"tv:{norm(entry.title)}:{entry.year}:{entry.tmdb_id}")
-                entries[key] = entry
-                groups.setdefault(group, []).append((key, entry))
-                parents[key] = group
-            for members in groups.values():
-                members.sort(key=lambda m: (m[1].season, m[1].episode, m[0]))
-            self.snapshot = Snapshot(entries, groups, parents)
-            return len(entries)
 
-    def refresh(self, settings, stop):
-        while not stop.is_set():
-            if settings.tmdb_key:
-                tv_catalog.enrich(self, settings.tmdb_key, stop)
-            requested = self.changed.wait(settings.scan_interval or None)
-            if stop.is_set():
-                return
-            if requested:
-                self.changed.clear()
-                continue
+def scan(lookup=True, stop=None, *, only_transfers=False):
+    """Resolve matches outside the transaction. Replace the whole index in one commit."""
+    global _entries
+    with _SCAN_LOCK:
+        entries, matches, rows, aliases = {}, {}, [], {}
+        with tv_db.tv_db() as c:
+            known_ids = {key: int(value) for key, value in c.execute(
+                "SELECT key,value FROM kv WHERE key LIKE 'library:%'") if value.isdigit()}
+        online = lookup and bool(tv_db.get_secret('tmdb_api_key'))
+        for adapter, source_key, entry in _sources(only_transfers):
+            if stop and stop.is_set():
+                return 0
+            if source_key in entries:
+                raise ValueError('Duplicate source key')
             try:
-                self.scan()
-            except (OSError, ValueError):
-                logging.getLogger(__name__).warning("Rescan failed. Keeping previous library.")
-
-    def resolve(self, key):
-        entry = self.snapshot.entries.get(key)
-        if entry is None:
-            raise FileNotFoundError
-        path = self.source.resolve(entry)
-        if not isinstance(path, Path) or not path.is_absolute():
-            raise FileNotFoundError
-        return path
-
-    def _specs(self, key, entry, summaries):
-        # Bulk browse uses scan-time stat tuples. Recheck a single title on detail or
-        # when an adapter doesn't supply identities and there are cached specs to show.
-        if summaries is not None and not summaries:
-            return None
-        identity = entry.identity
-        if summaries is None or identity is None:
-            try:
-                identity = file_identity(self.resolve(key).stat())
+                identity = entry.identity
+                if not identity:
+                    if entry.progress < 1:
+                        identity = (0, 0, 0, 0)
+                    else:
+                        path = adapter.resolve(entry)
+                        if not isinstance(path, Path) or not path.is_absolute():
+                            raise FileNotFoundError
+                        identity = file_identity(path.stat())
             except OSError:
+                continue
+            mt = entry.media_type
+            key = (mt, entry.title, entry.year)
+            if not entry.tmdb_id and key not in matches:
+                try:
+                    matches[key] = _identify(*key, online, known_ids)
+                except (RuntimeError, OSError, ValueError, KeyError):
+                    matches[key] = None
+            generated = _local_id(entry)
+            tid = entry.tmdb_id or matches.get(key) or generated
+            if tid != generated:
+                aliases[mt, generated] = tid
+            entries[source_key] = (adapter, entry, identity, tid)
+            rows.append((source_key, mt, tid, entry.season, entry.episode, identity[2],
+                         entry.modified, entry.title, entry.year, '{}'))
+        with tv_db.tv_db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            previous = c.execute('SELECT * FROM tv_library ORDER BY file_path').fetchall()
+            different = sorted(rows) != list(map(tuple, previous))
+            if different:
+                for (mt, old), new in aliases.items():
+                    for table in ('tv_progress', 'watchlist', 'reactions'):
+                        c.execute(f'UPDATE OR IGNORE {table} SET tmdb_id=? WHERE media_type=? AND tmdb_id=?',
+                                  (new, mt, old))
+                    if mt == 'tv':
+                        c.execute('UPDATE OR IGNORE series_media_prefs SET tmdb_id=? WHERE tmdb_id=?', (new, old))
+                c.execute('DELETE FROM tv_library')
+                c.executemany('INSERT INTO tv_library VALUES (?,?,?,?,?,?,?,?,?,?)', rows)
+        _entries = entries
+        if different:
+            from . import tv_catalog
+            tv_catalog.invalidate_home_cache()
+        return len(rows)
+
+
+def refresh(stop):
+    """Match outside the scan lock so slow metadata never holds up a manual rescan."""
+    while not stop.is_set():
+        changed.clear()
+        try:
+            if tv_db.get_secret('tmdb_api_key'):
+                missing = {(e.media_type, e.title, e.year) for _, e, _, tid in _entries.values()
+                           if tid >= LOCAL_ID}
+                matched = False
+                for key in missing:
+                    while not stop.is_set() and not changed.is_set() and core.picture_busy():
+                        stop.wait(1)
+                    if stop.is_set() or changed.is_set():
+                        break
+                    try:
+                        if _identify(*key, True, {}):
+                            matched = True
+                    except (RuntimeError, OSError, ValueError, KeyError):
+                        break  # Retry at the next scan, without a timeout for each title.
+                if matched and not stop.is_set():
+                    scan(lookup=False, stop=stop)
+            tv_db.prune_expired_cache()
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning('Could not refresh the local library')
+        if not changed.wait(core.settings.scan_interval or None) and not stop.is_set():
+            try:
+                scan(lookup=False, stop=stop)
+            except (OSError, ValueError):
+                logging.getLogger(__name__).warning('Could not rescan the local library')
+
+
+def refresh_transfers(stop):
+    while not stop.wait(3):
+        scan(lookup=False, stop=stop, only_transfers=True)
+        core.pace()
+
+
+def resolve(key):
+    pair = _entries.get(key)
+    if not pair:
+        raise FileNotFoundError
+    adapter, entry, identity, _ = pair
+    if entry.progress < 1:
+        raise FileNotFoundError
+    path = adapter.resolve(entry)
+    if not isinstance(path, Path) or not path.is_absolute() or file_identity(path.stat()) != identity:
+        raise FileNotFoundError
+    return path
+
+
+def downloads():
+    active = []
+    snapshot = _entries
+    complete = {(e.media_type, tid, e.season, e.episode) for _, e, _, tid in snapshot.values() if e.progress == 1}
+    for _, entry, identity, tid in snapshot.values():
+        if (entry.media_type, tid, entry.season, entry.episode) in complete:
+            continue
+        if entry.progress < 1:
+            left = identity[2] * (1 - entry.progress)
+            active.append(dict(media_type=entry.media_type, tmdb_id=tid, title=entry.title,
+                               season=entry.season, episode=entry.episode, status='downloading',
+                               progress=round(100 * entry.progress, 1), speed=entry.speed, size=identity[2],
+                               eta=int(left / entry.speed) if entry.speed else 0))
+    return active
+
+
+def _files(key):
+    with tv_db.tv_db() as c:
+        files = c.execute("""SELECT file_path FROM tv_library WHERE media_type=? AND tmdb_id=?
+                             AND season=? AND episode=? ORDER BY file_path LIKE 'optional:%', size DESC""", key).fetchall()
+    return [row['file_path'] for row in files]
+
+
+def lookup(key):
+    for source_key in _files(key):
+        try:
+            return resolve(source_key)
+        except (ValueError, OSError):
+            continue
+
+
+def growing_entry(source_key):
+    pair = _entries.get(source_key)
+    return pair and pair[1].progress < 1
+
+
+def playable(key):
+    return lookup(key) or any(growing_entry(k) for k in _files(key))
+
+
+def open_video(key):
+    if path := lookup(key):
+        return path
+    for source_key in _files(key):
+        pair = _entries.get(source_key)
+        if pair and pair[1].progress < 1:
+            adapter, entry, _, _ = pair
+            return adapter.resolve(entry)
+    raise FileNotFoundError
+
+
+def progress(key):
+    with tv_db.tv_db() as c:
+        row = c.execute('SELECT * FROM tv_progress WHERE media_type=? AND tmdb_id=? AND season=? AND episode=?', key).fetchone()
+        return dict(row) if row else {}
+
+
+def known_runtime(key):
+    """Seconds, from an earlier viewing or from TMDB data already here, 0 when neither tells. Not from the file."""
+    ticks = progress(key).get('runtime_ticks')
+    if ticks:
+        return ticks / TICKS
+    if key[0] == 'tv':
+        episodes = (_season_data(key[1], key[2]) or {}).get('episodes') or []
+        minutes = next((e.get('runtime') for e in episodes if e.get('episode_number') == key[3]), 0)
+    else:
+        # Whatever the language and the fields asked for. tv_catalog knows the exact keys, and takes 0.4 s to load.
+        with tv_db.tv_db() as c:
+            path = f'/movie/{int(key[1])}'              # The keys go on with "?", and "@" comes next.
+            rows = c.execute('SELECT payload FROM tmdb_cache WHERE cache_key>=? AND cache_key<?', (path + '?', path + '@')).fetchall()
+        minutes = next(filter(None, (json.loads(row[0]).get('runtime') for row in rows)), 0)
+    return 60 * (minutes or 0)
+
+
+def glanced(pos, duration):
+    """A title opened for a moment, in any one unit of TICKS: nothing to resume, not a second viewing."""
+    limit = GLANCE_SECONDS * TICKS
+    return pos < (min(limit, duration * .05) if duration else limit)
+
+
+def save(key, pos, duration, ended=False):
+    if duration <= 0:
+        return
+    pos = min(max(0, pos), duration)
+    pct = 100 * pos / duration
+    watched = (ended or pct >= (90 if key[0] == 'tv' else 92)
+               or (key[0] == 'tv' and duration >= 1200 and duration - pos <= 150))
+    with tv_db.tv_db() as c:
+        if not watched and glanced(pos * TICKS, duration * TICKS):
+            # Back at the start for a moment: what was watched, or half watched, stays so.
+            row = c.execute('SELECT played, position_ticks, runtime_ticks FROM tv_progress '
+                            'WHERE media_type=? AND tmdb_id=? AND season=? AND episode=?', key).fetchone()
+            if row and (row['played'] or not glanced(row['position_ticks'], row['runtime_ticks'])):
+                return
+        c.execute('INSERT OR REPLACE INTO tv_progress VALUES (?,?,?,?,?,?,?,?,?)',
+                  (*key, round(pos * TICKS), round(duration * TICKS), int(watched), pct, time.time()))
+    invalidate_index()
+
+
+def _clear_dismissed(c, dkey, now):
+    row = c.execute("SELECT value FROM kv WHERE key='dismissed_continue'").fetchone()
+    dismissed = json.loads(row[0]) if row else {}
+    if isinstance(dismissed, dict) and dkey in dismissed:
+        del dismissed[dkey]
+        c.execute("INSERT OR REPLACE INTO kv (key, value, updated) VALUES ('dismissed_continue', ?, ?)",
+                  (json.dumps(dismissed), now))
+
+
+def mark_progress(body):
+    """Explicitly mark a title/episode/season watched or unwatched, or dismiss from Continue Watching."""
+    if not isinstance(body, dict):
+        raise ValueError('Invalid request')
+    action = body.get('action')
+    if action not in ('watched', 'unwatched', 'dismiss'):
+        raise ValueError('Unknown progress action')
+    mt = body.get('media_type')
+    tid = body.get('tmdb_id')
+    if mt not in ('movie', 'tv') or type(tid) is not int or not 0 < tid < 2**53:
+        raise ValueError('Invalid title')
+    now = time.time()
+    dkey = f'{mt}:{tid}'
+    if action == 'dismiss':
+        with tv_db.tv_db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if mt == 'movie':
+                c.execute(
+                    "DELETE FROM tv_progress WHERE media_type='movie' AND tmdb_id=? AND season=0 AND episode=0",
+                    (tid,),
+                )
+                _clear_dismissed(c, dkey, now)
+            else:
+                row = c.execute("SELECT value FROM kv WHERE key='dismissed_continue'").fetchone()
+                dismissed = json.loads(row[0]) if row else {}
+                if not isinstance(dismissed, dict):
+                    dismissed = {}
+                dismissed[dkey] = now
+                if len(dismissed) > 256:
+                    for old in sorted(dismissed, key=dismissed.get)[:-256]:
+                        del dismissed[old]
+                c.execute("INSERT OR REPLACE INTO kv (key, value, updated) VALUES ('dismissed_continue', ?, ?)",
+                          (json.dumps(dismissed), now))
+        invalidate_index()
+        return {'action': 'dismiss', 'dismissed': True}
+
+    season = body.get('season')
+    episode = body.get('episode')
+    if mt == 'tv':
+        if season is not None and (type(season) is not int or not 0 <= season < 2**31):
+            raise ValueError('Invalid season')
+        if episode is not None and (type(episode) is not int or not 0 < episode < 2**31 or season is None):
+            raise ValueError('Invalid episode')
+
+    if action == 'unwatched':
+        with tv_db.tv_db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if mt == 'movie':
+                cur = c.execute(
+                    "DELETE FROM tv_progress WHERE media_type='movie' AND tmdb_id=? AND season=0 AND episode=0",
+                    (tid,),
+                )
+            elif season is None:
+                cur = c.execute("DELETE FROM tv_progress WHERE media_type='tv' AND tmdb_id=?", (tid,))
+            elif episode is None:
+                cur = c.execute(
+                    "DELETE FROM tv_progress WHERE media_type='tv' AND tmdb_id=? AND season=?",
+                    (tid, season),
+                )
+            else:
+                cur = c.execute(
+                    "DELETE FROM tv_progress WHERE media_type='tv' AND tmdb_id=? AND season=? AND episode=?",
+                    (tid, season, episode),
+                )
+            updated = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            _clear_dismissed(c, dkey, now)
+        invalidate_index()
+        return {'action': action, 'updated': updated}
+
+    targets = []
+    if mt == 'movie':
+        targets = [('movie', tid, 0, 0)]
+    elif season is not None and episode is not None:
+        targets = [('tv', tid, season, episode)]
+    elif season is not None:
+        cached = tv_db.cache_get('tmdb_cache', f'/tv/{tid}/season/{season}?language={LANGUAGE}', allow_stale=True) or {}
+        today = datetime.date.today().isoformat()
+        eps = [int(ep['episode_number']) for ep in (cached.get('episodes') or [])
+               if ep.get('episode_number') and (not ep.get('air_date') or ep['air_date'] <= today)]
+        if not eps:
+            with tv_db.tv_db() as c:
+                eps = sorted({r[0] for r in c.execute(
+                    "SELECT episode FROM tv_library WHERE media_type='tv' AND tmdb_id=? AND season=?", (tid, season)
+                )} | {r[0] for r in c.execute(
+                    "SELECT episode FROM tv_progress WHERE media_type='tv' AND tmdb_id=? AND season=?", (tid, season)
+                )})
+        targets = [('tv', tid, season, e) for e in eps]
+    else:
+        with tv_db.tv_db() as c:
+            pairs = sorted({(r[0], r[1]) for r in c.execute(
+                "SELECT season, episode FROM tv_library WHERE media_type='tv' AND tmdb_id=?", (tid,)
+            )} | {(r[0], r[1]) for r in c.execute(
+                "SELECT season, episode FROM tv_progress WHERE media_type='tv' AND tmdb_id=?", (tid,)
+            )})
+        targets = [('tv', tid, s, e) for s, e in pairs]
+    with tv_db.tv_db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        for k in targets:
+            prev = c.execute(
+                'SELECT runtime_ticks FROM tv_progress WHERE media_type=? AND tmdb_id=? AND season=? AND episode=?', k
+            ).fetchone()
+            runtime = int(prev[0]) if prev and prev[0] else (45 * 60 * TICKS if mt == 'tv' else 100 * 60 * TICKS)
+            c.execute('INSERT OR REPLACE INTO tv_progress VALUES (?,?,?,?,?,?,?,?,?)',
+                      (*k, runtime, runtime, 1, 100.0, now))
+        _clear_dismissed(c, dkey, now)
+    invalidate_index()
+    return {'action': action, 'updated': len(targets)}
+
+
+def playback(row):
+    ticks = row.get('position_ticks') or 0
+    duration = row.get('runtime_ticks') or 0
+    played = bool(row.get('played'))
+    started = not played and not glanced(ticks, duration)
+    return dict(played=played, played_pct=round(row.get('played_pct') or 0, 1) if played or started else 0,
+                resume_ticks=ticks if started else 0,
+                remaining_min=max(0, (duration - ticks + 599999999) // 600000000) if started else 0,
+                updated=row.get('updated') or 0)
+
+
+def _season_data(tid, s, *, fetch=False, season_cache=None):
+    path = f'/tv/{tid}/season/{s}'
+    cache_key = path + f'?language={LANGUAGE}'
+    cached = (tv_db.cache_get('tmdb_cache', cache_key, allow_stale=True)
+              if season_cache is None else season_cache.get(cache_key))
+    if fetch and not cached and tv_db.get_secret('tmdb_api_key'):
+        from .tv_catalog import tmdb_get
+        cached = tmdb_get(path, {'language': LANGUAGE}, ttl=43200)
+    return cached
+
+
+def next_episode(key, fetch=False, *, season_cache=None):
+    """Never offer an episode that cannot play, or skip a known gap."""
+    if key[0] != 'tv':
+        return None
+    _, tid, season, episode = key
+    for s, e in ((season, episode + 1), (season + 1, 1)):
+        cached = _season_data(tid, s, fetch=fetch and tid < LOCAL_ID, season_cache=season_cache)
+        episodes = (cached or {}).get('episodes') or []
+        ep = next((ep for ep in episodes if ep.get('episode_number') == e), {})
+        if playable(('tv', tid, s, e)):
+            return dict(season=s, episode=e, name=ep.get('name') or f'Episode {e}', ready=True)
+        if any((ep.get('episode_number') or 0) >= e for ep in episodes):
+            return None
+        with tv_db.tv_db() as c:
+            if c.execute("SELECT 1 FROM tv_library WHERE media_type='tv' AND tmdb_id=? AND season=? AND episode>?",
+                         (tid, s, e)).fetchone():
                 return None
-        cache_key = tv_stream_media.probe_key(identity)
-        if summaries is None:
-            summaries = self.db.probe_specs(cache_key)
-        return summaries.get(cache_key)
 
-    def cards(self, target=None):
-        snapshot = self.snapshot
-        saved, progress = self.db.state()
-        groups = snapshot.groups
-        if target is not None:
-            group = snapshot.group(target)
-            groups = {group: groups[group]}
-        summaries = self.db.probe_specs() if target is None else None
-        result = []
-        for group, members in groups.items():
-            entry = members[0][1]
-            meta = self.metadata.get(group, ({}, 0))[0]
-            # An explicit episode overrides the series' continue-watching selection.
-            selected = [(target, snapshot.entries[target])] if target in snapshot.entries else members
-            card = dict(id=group, title=entry.title, year=entry.year, media_type=entry.media_type,
-                        tmdb_id=entry.tmdb_id, in_watchlist=group in saved, saved=saved.get(group, 0),
-                        added=max(m.modified for _, m in members), count=len(members),
-                        **summarize(selected, progress))
-            key = card["play_id"]
-            if summary := self._specs(key, snapshot.entries[key], summaries):
-                card["specs"] = summary
-            for field in ("tmdb_id", "overview", "backdrop", "poster"):
-                if field in meta:
-                    card[field] = meta[field]
-            if target and entry.media_type == "tv":
-                if following := snapshot.next_episode(key):
-                    card["next_episode"] = following
-                card["episodes"] = [
-                    dict(id=key, season=e.season, episode=e.episode, progress=progress.get(key))
-                    for key, e in members
-                ]
-            result.append(card)
-        return sorted(result, key=lambda c: (c["title"].casefold(), c["year"] or 0))
 
-    def search(self, query):
-        words = norm(query).split()
-        titles = [(card, norm(f"{card['title']} {card['year'] or ''}")) for card in self.cards()]
-        found = [card for card, title in titles if all(word in title for word in words)]
-        # Nothing holds the words as typed: accept a typing error in the longer ones.
-        return found or [card for card, title in titles if words and all(
-            word in title or len(word) >= 4 and difflib.get_close_matches(word, title.split(), 1, .75) for word in words)]
+def _snapshot_entry(key):
+    pair = _entries.get(key)
+    # The optional source publishes checked identities every three seconds.
+    # Browsing hundreds of titles must never require one RPC per file.
+    return pair and (pair[0] is core.growing or pair[1].progress < 1)
+
+
+def _present(rows):
+    for row in rows:
+        try:
+            if not _snapshot_entry(row['file_path']):
+                resolve(row['file_path'])
+            yield row
+        except (OSError, ValueError):
+            continue
+
+
+def count_titles():
+    with tv_db.tv_db() as c:
+        rows = c.execute('SELECT media_type,tmdb_id,file_path,size FROM tv_library').fetchall()
+    return len({(r['media_type'], r['tmdb_id']) for r in _present(rows)})
+
+
+def _episode(row, meta):
+    return dict(season_number=row['season'], episode_number=row['episode'],
+                name=meta.get('episode_name', ''), **playback(dict(row)))
+
+
+def season_state(tid, season):
+    """Fetch local available episodes and season progress in a single DB connection."""
+    with tv_db.tv_db() as c:
+        lib_rows = c.execute('''SELECT * FROM tv_library LEFT JOIN tv_progress USING(media_type,tmdb_id,season,episode)
+                                WHERE media_type='tv' AND tmdb_id=? AND season=? ORDER BY mtime DESC''',
+                             (tid, season)).fetchall()
+        prog_rows = c.execute('''SELECT * FROM tv_progress
+                                 WHERE media_type='tv' AND tmdb_id=? AND season=?''',
+                              (tid, season)).fetchall()
+    available = {}
+    for r in _present(lib_rows):
+        if r['episode'] not in available:
+            available[r['episode']] = _episode(r, json.loads(r['metadata']))
+    prog = {r['episode']: playback(dict(r)) for r in prog_rows}
+    return available, prog
+
+
+def _files_unchanged(files):
+    for path_str, size in files:
+        try:
+            if _snapshot_entry(path_str):
+                continue
+            st = resolve(path_str).lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_size != size:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def index():
+    cache_key = (str(tv_db.db_path()), id(core.source))
+    now_mono = time.monotonic()
+    with _INDEX_LOCK:
+        if (_INDEX_CACHE['key'] == cache_key and now_mono < _INDEX_CACHE['until']
+                and _INDEX_CACHE['data'] is not None and _files_unchanged(_INDEX_CACHE['files'])):
+            return _INDEX_CACHE['data']
+
+    titles, episodes, all_progress = {}, {}, {}
+    present_files = []
+    with tv_db.tv_db() as c:
+        rows = c.execute('''SELECT * FROM tv_library LEFT JOIN tv_progress USING(media_type,tmdb_id,season,episode)
+                            ORDER BY mtime DESC''').fetchall()
+        prog_rows = c.execute('SELECT * FROM tv_progress ORDER BY updated DESC').fetchall()
+        drow = c.execute("SELECT value FROM kv WHERE key='dismissed_continue'").fetchone()
+        dismissed = json.loads(drow[0]) if drow else {}
+        if not isinstance(dismissed, dict):
+            dismissed = {}
+
+        for row in _present(rows):
+            present_files.append((row['file_path'], row['size']))
+            key = row['media_type'], row['tmdb_id']
+            meta = json.loads(row['metadata'])
+            item = titles.setdefault(key, dict(media_type=key[0], tmdb_id=key[1], title=row['title'], year=row['year'],
+                                               overview='', genres=[], vote_average=0, played=False, runtime=None))
+            item.update(meta)
+            if key[0] == 'movie':
+                item.update(playback(dict(row)), runtime=(row['runtime_ticks'] or 0) // 600000000 or None)
+            elif (row['season'], row['episode']) not in episodes.get(key[1], {}):
+                episodes.setdefault(key[1], {})[(row['season'], row['episode'])] = _episode(row, meta)
+
+        for p in prog_rows:
+            key = p['media_type'], p['tmdb_id']
+            all_progress.setdefault(key, {})[(p['season'], p['episode'])] = dict(p)
+
+    # Identify series whose latest episode was finished and needs cached TMDB season metadata
+    # to resolve the exact chronological next episode (without skipping missing local gaps).
+    need_next = []
+    series_latest = {}
+    series_keys = {k for k in titles if k[0] == 'tv'} | {k for k in all_progress if k[0] == 'tv'}
+    for key in series_keys:
+        tid = key[1]
+        eps = episodes.get(tid, {})
+        pmap = all_progress.get(key, {})
+        item = titles.get(key)
+        if item and any(v['played'] for v in eps.values()):
+            item['played'] = True
+        elif item and any(r['played'] for r in pmap.values()):
+            item['played'] = True
+        # Pick the single most recently updated progress entry for this series.
+        # An episode opened for a few seconds must not replace the one being watched.
+        candidates = [r for r in pmap.values() if r['played'] or not glanced(r['position_ticks'], r['runtime_ticks'])]
+        if not candidates:
+            if item and eps:
+                item['target'] = eps[min(eps)]
+            continue
+        latest = max(candidates, key=lambda r: (r['updated'], r['season'], r['episode']))
+        series_latest[key] = latest
+        if latest['played']:
+            s, e = latest['season'], latest['episode']
+            if (s, e + 1) not in eps and (s + 1, 1) in eps:
+                need_next.append((key, (s, e)))
+
+    seasons = tv_db.tmdb_many((f'/tv/{key[1]}/season/{s}?language={LANGUAGE}'
+                               for key, (season, _) in need_next for s in (season, season + 1)), allow_stale=True)
+
+    resumes_by_key = {}
+    progress_targets = {}
+
+    def is_dismissed(key, updated):
+        return float(dismissed.get(f'{key[0]}:{key[1]}') or 0) >= float(updated or 0)
+
+    # Movies: at most one resume card per movie.
+    movie_keys = {k for k in titles if k[0] == 'movie'} | {k for k in all_progress if k[0] == 'movie'}
+    for key in movie_keys:
+        item = titles.get(key)
+        if item and item['resume_ticks'] and not is_dismissed(key, item['updated']):
+            resumes_by_key[key] = playback_from_item(item)
+
+    # Series: strictly ONE card per series based on the most recently interacted episode.
+    for key, latest in series_latest.items():
+        tid = key[1]
+        eps = episodes.get(tid, {})
+        s, e = latest['season'], latest['episode']
+        if not latest['played'] and latest['position_ticks'] > 0:
+            local_ep = eps.get((s, e))
+            if not local_ep:
+                if key in titles and eps:
+                    titles[key]['target'] = eps[min(eps)]
+                continue
+            target_info = dict(local_ep)
+            if key in titles:
+                titles[key]['target'] = target_info
+            progress_targets[key] = target_info
+            if not is_dismissed(key, target_info['updated']):
+                resumes_by_key[key] = target_info
+        elif latest['played']:
+            # Always follow exact chronological order (s, e+1) -> (s+1, 1); never skip a gap.
+            following = None
+            candidate = (s, e + 1)
+            if candidate not in eps and (s + 1, 1) in eps:
+                season = _season_data(tid, s, season_cache=seasons) or {}
+                gap = any(n == s and ep > e for n, ep in eps) or any(
+                    ep.get('episode_number', 0) > e for ep in season.get('episodes', ()))
+                if not gap:
+                    candidate = (s + 1, 1)
+            if candidate in eps and not eps[candidate]['played']:
+                following = dict(eps[candidate], next_up=True, remaining_min=0, updated=latest['updated'])
+            if following:
+                if key in titles:
+                    titles[key]['target'] = following
+                progress_targets[key] = following
+                if not is_dismissed(key, following['updated']):
+                    resumes_by_key[key] = following
+            elif key in titles and eps:
+                titles[key]['target'] = eps[min(eps)]
+
+    resumes = sorted(resumes_by_key.items(), key=lambda p: -p[1]['updated'])
+    progress_seasons = {
+        key[1]: sorted({int(s) for s, _ in pmap})
+        for key, pmap in all_progress.items()
+        if key[0] == 'tv' and pmap
+    }
+    result = dict(items=list(titles.values()), by_tmdb=titles, episodes=episodes,
+                  resumes=resumes, progress_targets=progress_targets,
+                  progress_seasons=progress_seasons,
+                  watched={key for key, pmap in all_progress.items()
+                           if key[0] == 'movie' and any(p['played'] for p in pmap.values())})
+    with _INDEX_LOCK:
+        _INDEX_CACHE.update(key=cache_key, until=time.monotonic() + INDEX_CACHE_TTL,
+                            files=tuple(present_files), data=result)
+    return result
+
+
+def playback_from_item(item):
+    return {k: item[k] for k in ('played', 'played_pct', 'resume_ticks', 'remaining_min', 'updated')}

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import WebKit
 
 private final class TitlebarDragStrip: NSView {
@@ -19,6 +20,9 @@ final class SplashView: NSView {
     private let retryButton = NSButton(title: "Try Again", target: nil, action: nil)
     private let serverButton = NSButton(title: "Change Server…", target: nil, action: nil)
     private let buttonRow = NSStackView()
+    private let spinner = NSProgressIndicator()
+    private var pending: DispatchWorkItem?
+    private var message = NSStackView()
 
     var onRetry: (() -> Void)?
     var onChooseServer: (() -> Void)?
@@ -59,6 +63,12 @@ final class SplashView: NSView {
         buttonRow.addArrangedSubview(retryButton)
         buttonRow.addArrangedSubview(serverButton)
 
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(spinner)
+
         let stack = NSStackView(views: [iconView, statusLabel, detailLabel, buttonRow])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -71,13 +81,40 @@ final class SplashView: NSView {
             iconView.heightAnchor.constraint(equalToConstant: 112),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        message = stack
     }
 
-    func showError(_ message: String) {
-        detailLabel.stringValue = message
+    /// The loader alone, and only once the wait can be felt: an ordinary launch never shows it.
+    func showSearching(after delay: TimeInterval) {
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.message.isHidden = true
+            self.spinner.startAnimation(nil)
+            self.isHidden = false
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func hide() {
+        pending?.cancel()
+        spinner.stopAnimation(nil)
+        isHidden = true
+    }
+
+    func showError(_ text: String) {
+        pending?.cancel()
+        spinner.stopAnimation(nil)
+        let appearing = isHidden || message.isHidden
+        message.isHidden = false
+        detailLabel.stringValue = text
         isHidden = false
-        window?.makeFirstResponder(retryButton)
+        // Every new attempt repeats the message: it must not take the focus back from the other button.
+        if appearing { window?.makeFirstResponder(retryButton) }
     }
 
     @objc private func handleRetry() { onRetry?() }
@@ -99,7 +136,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var shutdownTimeout: DispatchWorkItem?
     private var isTearingDown = false
     private var hasLoadedOnce = false
-    private var lastPushedState: (top: Int, left: Int, fullscreen: Bool)?
+    private var lastPushedState: (top: Int, fullscreen: Bool, zoom: Double)?
+    private var zoom = 1.0
+    private let network = NWPathMonitor()
+    private var networkWasUp = true
+    private var recheckTimer: Timer?
 
     private static let screenDidLock = Notification.Name("com.apple.screenIsLocked")
     private static let screenDidUnlock = Notification.Name("com.apple.screenIsUnlocked")
@@ -151,6 +192,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         windowMiniaturized = win.isMiniaturized
         appHidden = NSApp.isHidden
         observeDisplayActivity()
+        observeNetwork()
         playback.onStateChange = { [weak self] coord in
             DispatchQueue.main.async {
                 guard let win = self?.window else { return }
@@ -166,6 +208,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        network.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
         NotificationCenter.default.removeObserver(self)
@@ -204,7 +247,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         case Self.screenDidLock: screenLocked = true
         case Self.screenDidUnlock: screenLocked = false
         case NSWorkspace.willSleepNotification: systemAsleep = true
-        case NSWorkspace.didWakeNotification: systemAsleep = false
+        case NSWorkspace.didWakeNotification:
+            systemAsleep = false
+            recheckServer()
         case NSWindow.didMiniaturizeNotification: windowMiniaturized = true
         case NSWindow.didDeminiaturizeNotification: windowMiniaturized = false
         case NSApplication.didHideNotification: appHidden = true
@@ -219,17 +264,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                                     completionHandler: nil)
     }
 
-    private func currentWindowState() -> (top: Int, left: Int, fullscreen: Bool) {
-        guard let win = window else { return (28, 78, false) }
-        let fs = win.styleMask.contains(.fullScreen)
-        if fs {
-            return (0, 0, true)
+    private func currentWindowState() -> (top: Int, fullscreen: Bool, zoom: Double) {
+        guard let win = window else { return (28, false, zoom) }
+        if win.styleMask.contains(.fullScreen) {
+            return (0, true, zoom)
         }
-        let zoom = max(0.5, Double(webView?.pageZoom ?? 1.0))
-        let rawTop = max(28.0, Double(win.frame.height - win.contentLayoutRect.height))
-        let top = max(20, Int(round(rawTop / zoom)))
-        let left = max(52, Int(round(78.0 / zoom)))
-        return (top, left, false)
+        return (Int(max(28.0, win.frame.height - win.contentLayoutRect.height).rounded()), false, zoom)
     }
 
     private func pushStateToWeb(force: Bool = false) {
@@ -240,7 +280,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
         lastPushedState = st
         let fsLiteral = st.fullscreen ? "true" : "false"
-        webView?.evaluateJavaScript("window.spectreMac && window.spectreMac._applyState(\(st.top), \(st.left), \(fsLiteral));",
+        webView?.evaluateJavaScript("window.spectreMac && window.spectreMac._applyState(\(st.top), \(fsLiteral), \(st.zoom));",
                                     completionHandler: nil)
     }
 
@@ -251,24 +291,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
     }
 
-    func zoomIn() {
-        guard let wv = webView else { return }
-        let next = min(1.5, ((wv.pageZoom * 10.0).rounded() + 1.0) / 10.0)
-        wv.pageZoom = next
-        pushStateToWeb(force: true)
-    }
+    // The page sizes everything from its window, which cancels WebKit's own zoom: it takes the factor instead.
+    func zoomIn() { setZoom(zoom + 0.1) }
+    func zoomOut() { setZoom(zoom - 0.1) }
+    func resetZoom() { setZoom(1.0) }
 
-    func zoomOut() {
-        guard let wv = webView else { return }
-        let next = max(0.75, ((wv.pageZoom * 10.0).rounded() - 1.0) / 10.0)
-        wv.pageZoom = next
-        pushStateToWeb(force: true)
-    }
-
-    func resetZoom() {
-        guard let wv = webView else { return }
-        wv.pageZoom = 1.0
-        pushStateToWeb(force: true)
+    private func setZoom(_ value: Double) {
+        zoom = min(1.5, max(0.7, (value * 10.0).rounded() / 10.0))
+        pushStateToWeb()
     }
 
     private func setupContent(in win: NSWindow) {
@@ -287,7 +317,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         let st = currentWindowState()
         config.userContentController.add(bridge, name: SpectreBridge.handlerName)
         config.userContentController.addUserScript(
-            SpectreBridge.userScript(insetTop: st.top, insetLeft: st.left, fullscreen: st.fullscreen)
+            SpectreBridge.userScript(insetTop: st.top, fullscreen: st.fullscreen, zoom: st.zoom)
         )
 
         let wv = WKWebView(frame: container.bounds, configuration: config)
@@ -298,9 +328,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         wv.setValue(false, forKey: "drawsBackground")
         wv.underPageBackgroundColor = win.backgroundColor
         #if DEBUG
-        if #available(macOS 13.3, *) {
-            wv.isInspectable = true
-        }
+        wv.isInspectable = true
         #endif
         webView = wv
 
@@ -326,15 +354,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     func connect(forceReset: Bool = false) {
         retryTimer?.invalidate()
         retryTimer = nil
-        splash.isHidden = true
         lastPushedState = nil
-        if forceReset { quietRounds = 0 }
+        if forceReset {
+            quietRounds = 0
+            splash.hide()
+            splash.showSearching(after: 1.5)
+        }
         resolver.resolve { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let url):
                 self.quietRounds = 0
-                self.loadServer(url)
+                self.loadServer(url)        // The page hides the splash once it is really there.
             case .failure:
                 self.quietRounds += 1
                 if self.quietRounds < 3 {
@@ -342,10 +373,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                         self?.connect(forceReset: false)
                     }
                 } else {
-                    self.splash.showError("Check the server address and your network connection.")
+                    self.showErrorAndKeepTrying("Check the server address and your network connection.")
                 }
             }
         }
+    }
+
+    /// The server may only be starting: keep looking behind the message.
+    private func showErrorAndKeepTrying(_ text: String) {
+        splash.showError(text)
+        retryTimer?.invalidate()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
+            self?.connect(forceReset: false)
+        }
+    }
+
+    /// The Mac came home, left it, or woke up: the address that worked may not answer any more.
+    /// Never during playback, and a page that still answers is left alone.
+    private func recheckServer() {
+        recheckTimer?.invalidate()
+        recheckTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
+            guard let self, !self.playback.isActive, !self.systemAsleep else { return }
+            guard self.splash.isHidden, let url = self.currentServerURL else {
+                self.connect(forceReset: true)
+                return
+            }
+            self.resolver.answers(url) { [weak self] alive in
+                guard let self, !alive, !self.playback.isActive, self.currentServerURL == url else { return }
+                self.connect(forceReset: true)
+            }
+        }
+    }
+
+    private func observeNetwork() {
+        network.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let up = path.status == .satisfied
+                if up && (!self.networkWasUp || self.hasLoadedOnce || !self.splash.isHidden) { self.recheckServer() }
+                self.networkWasUp = up
+            }
+        }
+        network.start(queue: DispatchQueue(label: "spectre.network"))
     }
 
     private func loadServer(_ url: URL) {
@@ -486,6 +555,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        splash.hide()
         restoreFocus()
     }
 
@@ -545,9 +615,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             return
         }
         playback.reset()
-        if !hasLoadedOnce {
-            splash.showError(error.localizedDescription)
-        }
+        if !hasLoadedOnce { showErrorAndKeepTrying("Could not load the library. Check the server address and your network connection.") }
     }
 
     // MARK: - WKUIDelegate

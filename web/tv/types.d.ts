@@ -64,6 +64,307 @@ interface HlsConstructor {
   };
 }
 
+interface SpectreIntroController {
+  ready(): void;
+  dispose(): void;
+}
+
+interface SpectreApiOptions {
+  method?: string;
+  body?: unknown;
+  timeout?: number;
+  retry?: boolean;
+  signal?: AbortSignal;
+}
+
+interface SpectreApiResponse<T = any> {
+  ok: boolean;
+  status?: number;
+  aborted?: boolean;
+  data: T;
+}
+
+interface SpectreAudioTrack {
+  language?: string;
+  ad?: boolean;
+  i: number;
+  label?: string;
+  title?: string;
+  codec?: string;
+  sub_sel?: number;
+  native_default?: boolean;
+}
+
+interface SpectreSubTrack {
+  language?: string;
+  title?: string;
+  sdh?: boolean;
+  i: number;
+  label?: string;
+  forced?: boolean;
+}
+
+interface SpectreSegment {
+  guess?: boolean;
+  start: number;
+  end: number;
+}
+
+interface SpectreSegments {
+  recap?: SpectreSegment;
+  intro?: SpectreSegment;
+  outro?: SpectreSegment;
+  post_credits?: SpectreSegment;
+}
+
+interface SpectreNextEpisode {
+  season: number;
+  episode: number;
+  name?: string;
+  ready?: boolean;
+}
+
+interface SpectrePlayInfo {
+  mode: string;
+  url: string;
+  t0: number;
+  start: number;
+  duration: number;
+  variant?: string | number;
+  progressive?: boolean;
+  random_seek?: boolean;
+  native_audio?: boolean;
+  local_window?: number[] | null;
+  audio_sel: number;
+  sub_sel: number;
+  subtitle_size?: string;
+  sub_url?: string;
+  audio: SpectreAudioTrack[];
+  subs: SpectreSubTrack[];
+  segments?: SpectreSegments;
+  next?: SpectreNextEpisode | null;
+}
+
+interface SpectreSeasonSummary {
+  season_number: number;
+  is_season_ongoing?: boolean;
+  is_season_unreleased?: boolean;
+  episode_count?: number;
+}
+
+interface SpectreCastMember {
+  name: string;
+  character?: string;
+  photo?: string;
+}
+
+interface SpectreEpisode {
+  episode_number: number;
+  name?: string;
+  overview?: string;
+  still?: string;
+  runtime?: number;
+  air_date?: string;
+  is_aired?: boolean;
+  available?: boolean;
+  played?: boolean;
+  played_pct?: number;
+  resume_ticks?: number;
+  remaining_min?: number;
+  status?: string;
+  download_progress?: number;
+  play?: { state?: string };
+  [key: string]: any;
+}
+
+interface SpectreMediaItem {
+  id?: number;
+  tmdb_id?: number;
+  media_type: string;
+  title: string;
+  original_title?: string;
+  year?: number | string;
+  imdb_id?: string;
+  overview?: string;
+  tagline?: string;
+  director?: string;
+  poster?: string;
+  backdrop?: string;
+  backdrop_hd?: string;
+  logo?: string;
+  episode_still?: string;
+  genres?: string[];
+  genre_ids?: number[];
+  vote_average?: number;
+  match_score?: number;
+  certification?: string;
+  runtime?: number;
+  seasons_count?: number;
+  seasons?: SpectreSeasonSummary[];
+  cast?: SpectreCastMember[];
+  similar?: SpectreMediaItem[];
+  available?: boolean;
+  in_library?: boolean;
+  in_watchlist?: boolean;
+  status?: string;
+  is_unreleased?: boolean;
+  in_theaters?: boolean;
+  awaiting_video?: boolean;
+  download_progress?: number;
+  download_speed?: number;
+  download_eta?: number;
+  played?: boolean;
+  played_pct?: number;
+  resume_ticks?: number;
+  remaining_min?: number;
+  next_up?: boolean;
+  has_progress?: boolean;
+  season_has_progress?: number[];
+  rank?: number;
+  reaction?: string;
+  trailer_key?: string;
+  season_number?: number;
+  episode_number?: number;
+  episode_label?: string;
+  episode_name?: string;
+  release_date?: string;
+  [key: string]: any;
+}
+
+interface SpectreShelfRowData {
+  id: string;
+  title: string;
+  style?: string;
+  items: SpectreMediaItem[];
+}
+
+interface SpectreCatalog {
+  track: HTMLElement;
+  shelves: SpectreShelf[];
+  mounted: Set<SpectreShelf>;
+  index?: number;
+}
+
+interface SpectreShelf {
+  frame?: HTMLElement | null;
+  section: HTMLElement;
+  data: SpectreShelfRowData;
+  index: number;
+  catalog: SpectreCatalog | null;
+  first: number;
+  track: HTMLElement;
+  counter?: HTMLElement;
+  columns?: number;
+  stride?: number;
+  max?: number;
+  edge?: number;
+  selected?: number;
+  snapFrame?: number;
+}
+
+interface SpectreClosePayload {
+  sid?: string | null;
+  client?: string;
+  ended: boolean;
+  pos?: number;
+}
+
+interface SpectreWatchOptions {
+  season?: number | null;
+  episode?: number | null;
+  name?: string;
+  local?: boolean;
+  _autoAdvance?: boolean;
+  _closePrev?: SpectreClosePayload;
+  [key: string]: any;
+}
+
+interface SpectrePlayerSession {
+  sid?: string | null;
+  body: Record<string, any>;
+  item: SpectreMediaItem;
+  options: SpectreWatchOptions;
+  origin: Element | null;
+  opened: number;
+  extent: number;
+  cues: Array<{ start: number; end: number; value: string }>;
+  play?: SpectrePlayInfo | null;
+  started?: boolean;
+  loading?: boolean;
+  initialized?: boolean;
+  switching?: boolean;
+  failed?: boolean;
+  advancing?: boolean;
+  endedExternally?: boolean;
+  localWindow?: number[] | null;
+  [key: string]: any;
+}
+
+interface SpectrePlayerUI {
+  api: (path: string, opts?: SpectreApiOptions) => Promise<SpectreApiResponse>;
+  linkProbeDelay?: () => number;
+  icon: (name: string) => string;
+  title?: (root: Element, item: SpectreMediaItem) => void;
+  toast: (msg: string, kind?: string, ms?: number) => void;
+  suspend?: () => void;
+  restore: (session: SpectrePlayerSession, payload: SpectreClosePayload) => void;
+}
+
+interface SpectrePrefs {
+  prefetch?: boolean;
+  intro_sound?: boolean;
+  audio_language?: string;
+  subtitle_language?: string;
+  subtitle_size?: 'normal' | 'large';
+}
+
+interface SpectreConfig {
+  tmdb?: boolean;
+  folders?: {movies?: string | string[]; series?: string | string[]};
+  prefs?: SpectrePrefs;
+}
+
+interface SpectreHeld<T> {
+  body: T;
+  sid: string | null;
+  play: SpectrePlayInfo | null;
+  timer: ReturnType<typeof setInterval> | null;
+  since: number;
+  beat: number;
+  still: boolean;
+  taken?: boolean;
+}
+
+interface SpectrePlayerController {
+  hold(item: SpectreMediaItem, options?: SpectreWatchOptions): void;
+  release(): void;
+  open(item: SpectreMediaItem, options?: SpectreWatchOptions, origin?: Element | null): Promise<any>;
+  close(ended?: boolean): SpectreClosePayload | undefined;
+  shutdown(): Promise<void>;
+  onKey(e: Pick<KeyboardEvent, 'keyCode' | 'key' | 'preventDefault'>): any;
+  readonly active: boolean;
+}
+
+interface SpectreNetworkInformation {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+  rtt?: number;
+}
+
+interface SpectreNativeAudioTrack {
+  enabled: boolean;
+  id?: string;
+  kind?: string;
+  label?: string;
+  language?: string;
+}
+
+interface SpectreNativeAudioTrackList {
+  readonly length: number;
+  [index: number]: SpectreNativeAudioTrack;
+}
+
 interface SpectreMacPlaybackState {
   active: boolean;
   playing: boolean;
@@ -84,63 +385,60 @@ interface SpectreMacBridge {
   notifyReady?(): void;
 }
 
+/** The request for Home that index.html sends before the scripts arrive. */
+interface SpectreEarlyAnswer {
+  stop: AbortController | null;
+  answer: Promise<Response | void>;
+}
+
 interface Window {
   spectrePlayerShutdown?: () => Promise<void>;
   spectreMac?: SpectreMacBridge;
+  spectreIntro?: SpectreIntroController & {finish?: () => void};
+  spectreHome?: SpectreEarlyAnswer | null;
   WebKitPlaybackTargetAvailabilityEvent?: unknown;
   webOSSystem?: WebOSSystem;
   Hls?: HlsConstructor;
+  createSpectrePlayer?: (ui: SpectrePlayerUI) => SpectrePlayerController;
+  createSpectreIntro?: (launch: HTMLElement, finish: () => void) => SpectreIntroController;
+  spectreLaunchIntro?: (launch: HTMLElement, finish: () => void) => SpectreIntroController;
 }
 
-interface SpectreMediaSpecs {
-  resolution?: string;
-  width?: number;
-  height?: number;
-  hdr?: boolean | string;
-  video?: string;
-  video_codec?: string;
-  codec?: string;
-  audio?: string;
-  audio_codec?: string;
-  channels?: number | string;
-  runtime?: string | number;
-  duration?: number;
+interface Navigator {
+  readonly connection?: SpectreNetworkInformation;
 }
 
-interface SpectreEpisode {
-  id: string;
-  play_id?: string;
-  season: number;
-  episode: number;
-  title?: string;
-  progress?: {
-    position?: number;
-    duration?: number;
-    ended?: boolean;
-    updated?: number;
-  } | null;
+interface HTMLMediaElement {
+  readonly audioTracks?: SpectreNativeAudioTrackList;
+  webkitPresentationMode?: string;
+  webkitSupportsPresentationMode?(mode: string): boolean;
+  webkitSetPresentationMode?(mode: string): void;
+  webkitShowPlaybackTargetPicker?(): void;
+  webkitEnterFullscreen?(): void;
+  webkitExitFullscreen?(): void;
 }
 
-interface SpectreMediaItem {
-  id: string;
-  play_id: string;
-  media_type: 'movie' | 'tv';
-  tmdb_id?: number;
-  title: string;
-  year?: number | null;
-  overview?: string;
-  backdrop?: string;
-  poster?: string;
-  count?: number;
-  in_watchlist?: boolean;
-  position: number;
-  duration: number;
-  ended: boolean;
-  season: number;
-  episode: number;
-  specs?: SpectreMediaSpecs | string[];
-  episodes?: SpectreEpisode[];
-  next_episode?: Partial<SpectreMediaItem> & {id?: string; play_id?: string; series_id?: string} | null;
+interface ScreenOrientation {
+  lock?(orientation: 'landscape'): Promise<void>;
+}
+
+interface Element {
+  webkitRequestFullscreen?(): Promise<void> | void;
+  shelf?: SpectreShelf | null;
+  media?: SpectreMediaItem;
+  column?: number;
+  episode?: SpectreEpisode;
+  pending?: HTMLImageElement | null;
+  releaseKey?: ReturnType<typeof setTimeout>;
+}
+
+interface Document {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?(): Promise<void> | void;
+}
+
+interface HTMLVideoElementEventMap {
+  webkitplaybacktargetavailabilitychanged: Event & { availability: string };
 }
 
 interface SpectreSpotlight {
@@ -148,6 +446,7 @@ interface SpectreSpotlight {
   revision: string;
   media_type: 'movie' | 'tv';
   tmdb_id: number;
+  item: SpectreMediaItem;
   kicker: string;
   countdown_to?: string;
   audio?: {src: string; gain: number; sample_rate: number; loop_samples: number; origin: string};
@@ -181,7 +480,6 @@ interface SpectreSpotlightController {
   retarget?(target: SpectreSpotlightTarget): boolean;
   dispose(): void;
   setMuted?(muted: boolean): void;
-  setFocus?(x: number, y: number): void;
 }
 
 interface SpectreSpotlightLayer {

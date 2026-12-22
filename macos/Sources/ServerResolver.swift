@@ -48,6 +48,19 @@ final class ServerResolver {
         task = nil
     }
 
+    /// Whether the server behind a page still answers. Tried twice: a Mac that wakes up needs a second.
+    func answers(_ page: URL, attempts: Int = 2, completion: @escaping (Bool) -> Void) {
+        guard let ping = URL(string: "/tv/ping", relativeTo: page)?.absoluteURL else { return completion(false) }
+        session.dataTask(with: URLRequest(url: ping, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 3.2)) { [weak self] _, response, _ in
+            let alive = (response as? HTTPURLResponse)?.statusCode == 200
+            if !alive && attempts > 1 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { self?.answers(page, attempts: attempts - 1, completion: completion) }
+            } else {
+                DispatchQueue.main.async { completion(alive) }
+            }
+        }.resume()
+    }
+
     func resolve(completion: @escaping (Result<URL, Error>) -> Void) {
         cancel()
         guard let origin = ServerSettings.shared.origin,
