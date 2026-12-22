@@ -1,4 +1,4 @@
 -r requirements.txt
 ruff>=0.11
-tinycss2>=1.4
+tinycss2>=1.5.1
 Pillow>=11
