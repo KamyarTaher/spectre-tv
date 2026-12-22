@@ -329,7 +329,7 @@ def tv_frame(key):
                 proc = subprocess.run([
                     core.settings.ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', '-protocol_whitelist',
                     'file', '-ss', second, '-i', f'file:{path}', '-map', '0:V:0', '-frames:v', '1',
-                    '-vf', 'scale=960:540:force_original_aspect_ratio=decrease,thumbnail=24', '-threads', '1',
+                    '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,thumbnail=24', '-threads', '1',
                     '-q:v', '5', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-',
                 ], stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
                 if proc.returncode == 0 and proc.stdout:
