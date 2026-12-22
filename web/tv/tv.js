@@ -562,6 +562,12 @@
     return next.reduce((a, b) => Math.abs(center(a) - x) <= Math.abs(center(b) - x) ? a : b);
   }
 
+  function nearestCard(dest, el) {
+    const row = el.shelf;
+    const slot = Math.round((el.column - row.first + .5) * row.stride / dest.stride - .5);
+    return dest.track.children[Math.min(dest.data.items.length - 1, dest.first + Math.max(0, Math.min(slot, dest.columns - 1)))];
+  }
+
   function browseTarget(el, dir, restoreOnUp = true) {
     if (el.shelf) {
       const row = el.shelf;
@@ -587,9 +593,7 @@
         return null;
       }
       populate(dest);
-      const slot = Math.round((el.column - row.first + .5) * row.stride / dest.stride - .5);
-      const index = Math.min(dest.data.items.length - 1, dest.first + Math.max(0, Math.min(slot, dest.columns - 1)));
-      return dest.track.children[index];
+      return nearestCard(dest, el);
     }
     if (dir === 'up') return navCurrent();
     if (dir === 'down') return state.heroCard || $('#rows-container .focusable');
@@ -1136,11 +1140,14 @@
   }
 
   const backdrops = new Map();
+  const logos = new Map();
   function clearBackdrops() {
-    for (const img of backdrops.values()) {
-      if (img && !img.isConnected && img.removeAttribute) img.removeAttribute('src');
+    for (const kept of [backdrops, logos]) {
+      for (const img of kept.values()) {
+        if (img && !img.isConnected && img.removeAttribute) img.removeAttribute('src');
+      }
+      kept.clear();
     }
-    backdrops.clear();
   }
 
   function releaseImages(el) {
@@ -1593,28 +1600,86 @@
     img.src = src;
   }
 
-  function renderTitle(root, item) {
-    root.innerHTML = `<h1 class="hero-title-text${item.title.length > 35 ? ' long' : ''}">${esc(typo(item.title))}</h1>`;
+  function logoSource(item) {
+    const small = tmdbSize(item.logo, 'w500');
+    return {small, src: !webos && item.logo.startsWith('https://image.tmdb.org/t/p/original/') ? item.logo : small};
+  }
+
+  // The plain title only shows when there is no drawn one, or when that one is late: both in turn look like a flash.
+  function renderTitle(root, item, expected = false) {
+    clearTimeout(root.titleTimer);
+    const plain = document.createElement('h1');
+    plain.className = 'hero-title-text' + (item.title.length > 35 ? ' long' : '');
+    plain.textContent = typo(item.title);
+    root.innerHTML = '';
+    root.appendChild(plain);
+    if (!item.logo && !expected) return;
+    plain.style.visibility = 'hidden';
+    root.titleTimer = setTimeout(() => { plain.style.visibility = ''; }, 700);
     if (!item.logo) return;
-    const fallback = root.firstElementChild;
-    const img = new Image();
+    const {small, src} = logoSource(item);
+    let img = logos.get(src);
+    if (img && !img.isConnected && img.complete && img.naturalWidth) logos.delete(src);
+    else img = new Image();
     img.className = 'hero-logo-img';
     img.alt = item.title;
-    img.hidden = true;
-    const fallbackLogo = tmdbSize(item.logo, 'w500');
-    const src = !webos && item.logo.startsWith('https://image.tmdb.org/t/p/original/') ? item.logo : fallbackLogo;
-    if (src !== fallbackLogo) img.onerror = () => {
-      img.onerror = null;
-      if (root.contains(img)) img.src = fallbackLogo;
-    };
-    img.onload = () => {
-      if (!root.contains(img)) return;
-      fallback.remove();
-      img.hidden = false;
-    };
     img.decoding = 'async';
+    const drawn = () => {
+      if (!root.contains(plain)) return;
+      clearTimeout(root.titleTimer);
+      img.hidden = false;
+      plain.remove();
+    };
+    img.onload = () => { if (root.contains(img)) drawn(); };
+    if (src !== small) img.onerror = () => {
+      img.onerror = null;
+      if (root.contains(img)) img.src = small;
+    };
+    img.hidden = true;
     root.appendChild(img);
+    if (img.src !== src) img.src = src;
+    if (img.complete && img.naturalWidth) drawn();
+  }
+
+  function warmLogo(item) {
+    if (!item.logo) return;
+    const {src} = logoSource(item);
+    if (logos.has(src)) return;
+    const img = new Image();
+    img.decoding = 'async';
+    img.fetchPriority = 'low';
     img.src = src;
+    logos.set(src, img);
+    if (logos.size > 16) {
+      const [oldest, old] = logos.entries().next().value;
+      if (!old.isConnected) old.removeAttribute('src');
+      logos.delete(oldest);
+    }
+  }
+
+  function mergePreview(item, fresh) {
+    for (const [key, value] of Object.entries(fresh)) {
+      if (value || item[key] == null || key === 'available') item[key] = value;
+    }
+  }
+
+  // What the next press can bring to the top of the screen: its title is then drawn at once.
+  function warmTitles(card) {
+    if (document.hidden || navigator.connection?.saveData) return;
+    const near = [card.nextElementSibling, card.previousElementSibling, card.nextElementSibling?.nextElementSibling];
+    for (const step of [1, -1]) {
+      const row = card.shelf?.catalog?.shelves[card.shelf.index + step];
+      if (row?.track.childElementCount) near.push(nearestCard(row, card));
+    }
+    for (const item of near.map(el => el?.media)) {
+      if (!item) continue;
+      if (item.logo !== undefined || (state.config && !state.config.tmdb)) { warmLogo(item); continue; }
+      readCatalog(`/api/tv/preview/${item.media_type}/${item.id}`).then(r => {
+        if (!r.ok || !r.data.item) return;
+        if (item.logo === undefined) mergePreview(item, r.data.item);
+        warmLogo(item);
+      }).catch(() => {});
+    }
   }
 
   function metadata(item, detail) {
@@ -1642,6 +1707,7 @@
     clearTimeout(state.hoverTimer);
     clearTimeout(state.previewTimer);
     clearTimeout(state.neighborTimer);
+    clearTimeout(state.titleTimer);
     if (state.previewCtrl) state.previewCtrl.abort();
     state.previewCtrl = null;
   }
@@ -1655,6 +1721,7 @@
     state.previewTimer = setTimeout(async () => {
       if (!current()) return;
       renderHero(item);
+      state.titleTimer = setTimeout(() => { if (current()) warmTitles(card); }, 140);
       // Neighbours are a lower priority than the selected title on slow Wi-Fi.
       state.neighborTimer = setTimeout(() => {
         if (!current()) return;
@@ -1675,11 +1742,9 @@
       if (!r.ok || !r.data.item) return;
       if (!hit && gen === cacheGen) rememberCatalog(path, r);
       const wasPlayable = playable(item);
-      for (const [key, value] of Object.entries(r.data.item)) {
-        if (value || item[key] == null || key === 'available') item[key] = value;
-      }
+      mergePreview(item, r.data.item);
       if (wasPlayable !== playable(item)) renderHeroActions(item);
-      if (item.logo) renderTitle($('#hero-logo-wrap'), heroArt(item));
+      renderTitle($('#hero-logo-wrap'), heroArt(item));
       $('#hero-meta').innerHTML = metadata(item, false);
       $('#hero-overview').textContent = typo(item.overview);
     }, 125);
@@ -2168,7 +2233,7 @@
     paintScene($('#hero-bg'), art);
     const media = item.media_type === 'tv' ? 'Series' : 'Movie';
     $('#hero-kicker').textContent = [media].concat((item.genres || []).slice(0, 2)).join('  ·  ');
-    renderTitle($('#hero-logo-wrap'), art);
+    renderTitle($('#hero-logo-wrap'), art, art.logo === undefined && !!state.config?.tmdb);
     $('#hero-meta').innerHTML = metadata(item, false);
     $('#hero-overview').textContent = typo(item.overview);
     renderHeroActions(item);

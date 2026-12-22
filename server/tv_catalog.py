@@ -412,11 +412,14 @@ def _overview(raw, media_type, tmdb_id):
         return ''
 
 
+# TMDB only answers for the languages it is asked about. A film nobody dubbed has a trailer in its own.
+_VIDEO_LANGUAGES = 'fr,en,it,es,de,pt,ja,ko,zh,cn,hi,sv,da,no,fi,is,nl,pl,cs,hu,ro,el,tr,ru,uk,ar,he,fa,th,id,vi,null'
+
 _DETAIL_TMDB_PARAMS = {
     'language': LANGUAGE,
     'append_to_response': 'credits,videos,images,recommendations,similar,release_dates,content_ratings,external_ids',
     'include_image_language': f'{LANG},en,null' if LANG != 'en' else 'en,null',
-    'include_video_language': f'{LANG},en' if LANG != 'en' else 'en',
+    'include_video_language': ','.join(dict.fromkeys((LANG, *_VIDEO_LANGUAGES.split(',')))),
 }
 
 
@@ -424,7 +427,7 @@ _PREVIEW_TMDB_PARAMS = {
     'language': LANGUAGE,
     'append_to_response': 'images,videos,release_dates,content_ratings',
     'include_image_language': f'{LANG},en,null' if LANG != 'en' else 'en,null',
-    'include_video_language': f'{LANG},en' if LANG != 'en' else 'en',
+    'include_video_language': ','.join(dict.fromkeys((LANG, *_VIDEO_LANGUAGES.split(',')))),
 }
 
 
@@ -439,7 +442,7 @@ def get_preview(media_type, tmdb_id):
         detail = tmdb_get(f'/{media_type}/{tmdb_id}', _PREVIEW_TMDB_PARAMS, ttl=86400)
     title = detail.get('title') or detail.get('name')
     original = detail.get('original_title') or detail.get('original_name')
-    trailers = _extract_trailers(detail.get('videos'))
+    trailers = _extract_trailers(detail.get('videos'), original=detail.get('original_language'))
     return {
         'logo': _pick_logo(detail.get('images'), title, original),
         'certification': _extract_certification(detail, media_type),
@@ -477,12 +480,13 @@ def _extract_certification(detail, media_type):
     return ''
 
 
-def _extract_trailers(videos_obj, limit=6):
-    """Prefer official trailers in the configured language."""
+def _extract_trailers(videos_obj, limit=6, original=''):
+    """Prefer official trailers in the configured language, then in English, then in the film's own."""
     if not core.settings.trailers:
         return []
     vids = (videos_obj or {}).get('results') or []
-    yt = [v for v in vids if v.get('site') == 'YouTube' and v.get('key')]
+    spoken = (LANG, 'en', '', str(original or '').lower())
+    yt = [v for v in vids if v.get('site') == 'YouTube' and v.get('key') and str(v.get('iso_639_1') or '').lower() in spoken]
     if not yt:
         return []
 
@@ -1548,7 +1552,7 @@ def home_spotlight(data, now=None):
             return event
         card = _normalize_tmdb_item(raw, mt, ctx)
     if raw:
-        trailers = _extract_trailers(raw.get('videos'))
+        trailers = _extract_trailers(raw.get('videos'), original=raw.get('original_language'))
         extra = {'certification': _extract_certification(raw, mt),
                  'runtime': raw.get('runtime'), 'seasons_count': raw.get('number_of_seasons'),
                  'overview': _short_overview(raw.get('overview')),
@@ -1705,7 +1709,7 @@ def trailer_shelf(limit=60):
             break
         except Exception:
             continue
-        keys = _extract_trailers(raw.get('videos'))
+        keys = _extract_trailers(raw.get('videos'), original=raw.get('original_language'))
         if keys:
             card = _normalize_tmdb_item(raw, media_type, ctx)
             shelf.append({'keys': keys, 'film': {k: card.get(k) for k in ('title', 'original_title', 'year')}})
@@ -1999,7 +2003,7 @@ def get_details(media_type, tmdb_id, *, offline=False):
     card['overview'] = _overview(raw, media_type, tmdb_id).strip()
     card['tagline'] = raw.get('tagline') or ''
     card['logo'] = _pick_logo(raw.get('images'), card.get('title'), card.get('original_title'))
-    trailers = _extract_trailers(raw.get('videos'))
+    trailers = _extract_trailers(raw.get('videos'), original=raw.get('original_language'))
     card['trailer_key'] = trailers[0]['key'] if trailers else ''
     card['trailer_keys'] = trailers
     card['imdb_id'] = (raw.get('external_ids') or {}).get('imdb_id') or raw.get('imdb_id') or ''

@@ -1435,6 +1435,34 @@ test('premiere action, D-pad mute, 125 ms browsing, same-title episode and Back 
   assert.equal(s.imports.length, 1);
 });
 
+test('browsing never shows the plain title before the drawn one', async () => {
+  const s = richSandbox({webos: true, onFetch: async path => ({ok: true, item: {logo: 'https://image.tmdb.org/t/p/w500/' + path.split('/').pop() + '.png', overview: 'x'}})});
+  const fire = async delay => { for (const [fn, ms] of [...s.timers]) if (ms === delay) { s.timers.delete(fn); fn.fn ? fn.fn() : fn(); } await flush(); };
+  s.ui.state.config = {tmdb: true};
+  const wrap = s.document.querySelector('#hero-logo-wrap');
+  const film = (id, more) => ({id, media_type: 'movie', title: 'Film ' + id, available: true, ...more});
+  const card = media => ({media, isConnected: true, parentElement: null});
+  const [first, second] = [card(film(1)), card(film(2))];
+  first.nextElementSibling = second;
+  s.ui.state.focusedEl = first;
+  s.ui.previewSelection(first);
+  await fire(125);
+  const plain = wrap.children[0];
+  assert.equal(plain.textContent, 'Film 1');
+  assert.equal(plain.style.visibility, 'hidden', 'its drawn title is on the way');
+  assert.equal(wrap.lastElementChild.src, 'https://image.tmdb.org/t/p/w500/1.png');
+  await fire(700);
+  assert.equal(plain.style.visibility, '', 'a late one gives way to the text');
+  await fire(140);
+  assert.equal(second.media.logo, 'https://image.tmdb.org/t/p/w500/2.png', 'the next card is ready');
+  // Without any drawn title the text shows at once.
+  const bare = card(film(3, {logo: ''}));
+  s.ui.state.focusedEl = bare;
+  s.ui.previewSelection(bare);
+  await fire(125);
+  assert.ok(!wrap.children[0].style.visibility);
+});
+
 test('Magic Remote requires an 8 px move and 150 ms dwell, with instant D-pad and mouse presses', async () => {
   const s = spotlightHome();
   await s.load();

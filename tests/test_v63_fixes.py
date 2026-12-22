@@ -77,8 +77,18 @@ class TestV63GenrePurityAndPagination(unittest.TestCase):
             {'site': 'YouTube', 'key': 'itTrail4K11', 'iso_639_1': 'it', 'type': 'Trailer', 'official': True, 'size': 2160, 'name': 'Final Trailer'},
             {'site': 'Vimeo', 'key': 'ignored1111', 'iso_639_1': 'it', 'type': 'Trailer', 'official': True, 'size': 1080},
         ]}
-        ranked = tv_catalog._extract_trailers(videos)
+        ranked = tv_catalog._extract_trailers(videos, original='it')
         self.assertEqual([t['key'] for t in ranked], ['enTrail1111', 'itTrail4K11', 'itTeas11111', 'clipEn11111'])
+
+    def test_a_film_nobody_dubbed_has_a_trailer_in_its_own_language(self):
+        videos = {'results': [
+            {'site': 'YouTube', 'key': 'itTrail1111', 'iso_639_1': 'it', 'type': 'Trailer', 'official': True},
+            {'site': 'YouTube', 'key': 'deTrail1111', 'iso_639_1': 'de', 'type': 'Trailer', 'official': True},
+        ]}
+        with patch.object(tv_catalog.core, 'settings', create=True):
+            keys = lambda original: [t['key'] for t in tv_catalog._extract_trailers(videos, original=original)]
+            self.assertEqual(keys('it'), ['itTrail1111'])
+            self.assertEqual(keys('ja'), [], 'a dub in a third language helps nobody')
 
 
 if __name__ == '__main__':
