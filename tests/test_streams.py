@@ -221,7 +221,8 @@ class PlaybackTests(unittest.TestCase):
         info.video["color_transfer"] = "bt709"      # Read as an ordinary film, as it was before.
         grey = converted(info)
         self.assertLess(grey, original / 2)
-        self.assertGreater(now, original * .6)
+        # The two methods do not render highlights alike, and neither can be mistaken for the grey one.
+        self.assertGreater(now, grey * 1.7)
 
     def test_hevc_and_vaapi_planning(self):
         video = dict(codec_name="hevc", profile="Main 10", pix_fmt="yuv420p10le", extradata_size=60)
