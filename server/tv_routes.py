@@ -1,142 +1,357 @@
-"""Local catalog and shared household preferences."""
-
+"""Flask blueprint for Spectre TV (/api/tv/*)."""
+import json
 import hashlib
 import secrets
 import subprocess
+import re
 import threading
+import time
+from flask import Blueprint, Response, abort, current_app, jsonify, request
 
-from flask import Blueprint, Response, abort, current_app, request
+from . import core, tv_catalog, tv_db, tv_library
+from .config import REGION
 
-from . import tv_spotlights
-from .tv_stream_media import NoFrame, preview
-from .streamer import MAX_SESSIONS, json_body, position
+tv_bp = Blueprint('spectre_tv', __name__, url_prefix='/api/tv')
+_frames = threading.BoundedSemaphore(2)
+_SID_RE = re.compile(r'[a-f0-9]{32}')
 
 
-def routes(settings, library):
-    bp = Blueprint("tv", __name__, url_prefix="/api/tv")
-    db = library.db
-    frames = threading.BoundedSemaphore(2)
+def _safe_error(exc, fallback='Service temporarily unavailable'):
+    return fallback
 
-    def config():
-        return dict(prefs=db.prefs(), tmdb=bool(settings.tmdb_key),
-                    vaapi=bool(settings.vaapi), max_streams=MAX_SESSIONS)
 
-    def home():
-        cards = library.cards()
-        recent = sorted(cards, key=lambda c: -c["updated"])
-        saved = sorted((c for c in cards if c["in_watchlist"]), key=lambda c: -c["saved"])
-        rows = [
-            dict(id="continue", title="Continue Watching",
-                 items=[c for c in recent if c["updated"] and not c["ended"]]),
-            dict(id="recent", title="Recently Added", items=sorted(cards, key=lambda c: -c["added"])[:16]),
-            dict(id="movies", title="Movies", items=[c for c in cards if c["media_type"] == "movie"]),
-            dict(id="series", title="Series", items=[c for c in cards if c["media_type"] == "tv"]),
-            dict(id="watchlist", title="My List", items=saved),
-        ]
-        spotlight, clock = tv_spotlights.select(default=settings.web / "spotlights" / "registry.json")
-        hero = None
-        if spotlight:
-            hero = next((c for c in recent if c["media_type"] == spotlight["media_type"]
-                         and c["tmdb_id"] == spotlight["tmdb_id"]), None)
-            if not hero:
-                spotlight = None
-        if not hero and cards:
-            hero = (rows[0]["items"] or rows[1]["items"])[0]
-        return dict(rows=rows, hero=hero, spotlight=spotlight, clock=clock, count=len(cards))
+def _parse_media_target(body, *, default_type=None):
+    media_type = body.get('media_type', default_type) if default_type is not None else body.get('media_type')
+    if media_type not in ('movie', 'tv'):
+        return None, None, (jsonify(ok=False, error='Invalid media type'), 400)
+    raw_tid = body.get('tmdb_id')
+    if isinstance(raw_tid, bool):
+        return None, None, (jsonify(ok=False, error='Invalid title ID'), 400)
+    try:
+        tmdb_id = int(raw_tid)
+    except (TypeError, ValueError):
+        return None, None, (jsonify(ok=False, error='Invalid title ID'), 400)
+    if not 0 < tmdb_id < 2**53:
+        return None, None, (jsonify(ok=False, error='Invalid title ID'), 400)
+    return media_type, tmdb_id, None
 
-    @bp.get("/bootstrap")
-    def bootstrap():
-        return dict(ok=True, config=config(), **home())
 
-    @bp.get("/home")
-    def browse():
-        return dict(ok=True, **home())
+def _home_card(card):
+    return {k: v for k, v in card.items() if k != 'play'}
 
-    @bp.get("/search")
-    def search():
-        query = request.args.get("q", "").strip()
-        if len(query) > 200:
-            abort(400)
-        return dict(ok=True, results=library.search(query))
 
-    @bp.get("/detail/<key>")
-    def detail(key):
-        item = library.cards(key)[0]
-        if "specs" not in item:
-            current_app.extensions["streams"].preprobe(item["play_id"])
-        return dict(ok=True, item=item)
-
-    @bp.get("/frame/<key>")
-    def frame(key):
-        path = library.resolve(key)
-        stat = path.stat()
-        identity = stat.st_ino, stat.st_mtime_ns, stat.st_size
-        # Kept on disk: without a TMDB key these are the pictures of the whole library.
-        # A changed file gets a new one, and an empty one says that it has no picture.
-        kept = settings.state / "frames" / (hashlib.sha256(repr((str(path), identity)).encode()).hexdigest()[:32] + ".jpg")
+def _parse_home_slice():
+    offset_raw = request.args.get('offset')
+    limit_raw = request.args.get('limit')
+    if (offset_raw is None or offset_raw == '') and (limit_raw is None or limit_raw == ''):
+        return None, None
+    offset = 0
+    if offset_raw is not None and offset_raw != '':
         try:
-            jpeg = kept.read_bytes()
-        except FileNotFoundError:
-            if not frames.acquire(timeout=2.0):
-                abort(503)
-            try:
-                jpeg = preview(settings.ffmpeg, path, identity)
-            except NoFrame:
-                jpeg = b""
-            except subprocess.TimeoutExpired:
-                abort(504)
-            finally:
-                frames.release()
+            offset = max(0, int(offset_raw))
+        except ValueError:
+            offset = 0
+    limit = None
+    if limit_raw is not None and limit_raw != '':
+        try:
+            limit = max(1, min(50, int(limit_raw)))
+        except ValueError:
+            limit = None
+    return offset, limit
+
+
+@tv_bp.get('/bootstrap')
+def tv_bootstrap():
+    cfg = tv_db.config_summary()
+    active_dl = tv_catalog._get_live_downloads()[1]
+    return jsonify(
+        ok=True,
+        config=cfg,
+        active_downloads=active_dl,
+        library_count=tv_library.count_titles(),
+        time=int(time.time()),
+    )
+
+
+@tv_bp.get('/home')
+def tv_home():
+    tab = request.args.get('tab', 'home')
+    if tab not in ('home', 'movies', 'series', 'mylist'):
+        tab = 'home'
+    offset, limit = _parse_home_slice()
+    try:
+        if offset is None and limit is None:
+            data = tv_catalog.get_home(tab=tab)
+        else:
+            data = tv_catalog.get_home(tab=tab, offset=offset, limit=limit)
+            if 'total_rows' not in data:
+                data = tv_catalog.slice_home(data, offset=offset, limit=limit)
+        hero = [] if (offset and offset > 0) else [_home_card(c) for c in (data.get('hero') or [])]
+        compact = dict(data, hero=hero,
+                       rows=[dict(r, items=[_home_card(c) for c in r['items']]) for r in data['rows']])
+        if tab != 'home' or offset:
+            compact.pop('spotlight', None)
+            compact.pop('spotlight_clock', None)
+        elif 'spotlight' in compact:
+            event = compact['spotlight']
+            compact['spotlight'] = dict(event, item=_home_card(event['item']))
+        return jsonify(ok=True, **compact)
+    except PermissionError as exc:
+        return jsonify(ok=False, error=_safe_error(exc)), 401
+    except Exception as exc:
+        return jsonify(ok=False, error=_safe_error(exc, 'Catalog temporarily unavailable.')), 502
+
+
+@tv_bp.get('/row/<row_id>')
+def tv_row_page(row_id):
+    if not re.fullmatch(r'[a-z0-9-]{2,40}', row_id):
+        return jsonify(ok=False, error='Invalid category'), 400
+    try:
+        page = max(1, min(15, int(request.args.get('page', 2))))
+    except ValueError:
+        page = 2
+    try:
+        data = tv_catalog.get_row_page(row_id, page=page)
+        return jsonify(
+            ok=True,
+            row_id=data['row_id'],
+            items=[_home_card(c) for c in data['items']],
+            page=data['page'],
+            next_page=data['next_page'],
+            has_more=data['has_more'],
+        )
+    except KeyError:
+        return jsonify(ok=False, error='Category not found'), 404
+    except PermissionError as exc:
+        return jsonify(ok=False, error=_safe_error(exc)), 401
+    except Exception as exc:
+        return jsonify(ok=False, error=_safe_error(exc, 'Could not load more titles.')), 502
+
+
+@tv_bp.get('/preview/<media_type>/<int:tmdb_id>')
+def tv_preview(media_type, tmdb_id):
+    if media_type not in ('movie', 'tv'):
+        return jsonify(ok=False, error='Invalid media type'), 400
+    try:
+        return jsonify(ok=True, item=tv_catalog.get_preview(media_type, tmdb_id))
+    except Exception:
+        # The focused card remains usable without supplementary metadata.
+        return jsonify(ok=True, item={})
+
+
+@tv_bp.get('/detail/<media_type>/<int:tmdb_id>')
+def tv_detail(media_type, tmdb_id):
+    if media_type not in ('movie', 'tv'):
+        return jsonify(ok=False, error='Invalid media type'), 400
+    try:
+        data = tv_catalog.get_details(media_type, tmdb_id)
+        try:
+            event = tv_catalog.detail_spotlight(media_type, tmdb_id, item=data)
+            return jsonify(ok=True, item=data, **event)
+        except Exception:
+            # Optional campaign metadata must never prevent opening a title.
+            return jsonify(ok=True, item=data)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except PermissionError as exc:
+        return jsonify(ok=False, error=_safe_error(exc)), 401
+    except Exception as exc:
+        return jsonify(ok=False, error=_safe_error(exc, 'Title temporarily unavailable.')), 502
+
+
+@tv_bp.get('/season/<int:tmdb_id>/<int:season_num>')
+def tv_season(tmdb_id, season_num):
+    try:
+        data = tv_catalog.get_season_episodes(tmdb_id, season_num)
+        return jsonify(ok=True, season=data)
+    except Exception as exc:
+        return jsonify(ok=False, error=_safe_error(exc, 'Season temporarily unavailable.')), 502
+
+
+@tv_bp.get('/search')
+def tv_search():
+    q = request.args.get('q', '')
+    if len(q) > 200:
+        abort(400)
+    mtype = request.args.get('type', 'all')
+    genre_raw = request.args.get('genre', '').strip()
+    genre_id = int(genre_raw) if genre_raw.isdigit() else None
+    try:
+        page = max(1, min(15, int(request.args.get('page', 1))))
+    except ValueError:
+        page = 1
+    try:
+        data = tv_catalog.search_catalog(query=q, media_type=mtype, genre_id=genre_id, page=page)
+        return jsonify(ok=True, **data)
+    except Exception as exc:
+        return jsonify(ok=False, error=_safe_error(exc, 'Search temporarily unavailable.')), 502
+
+
+@tv_bp.post('/progress')
+def tv_progress_update():
+    body = request.get_json(silent=True) or {}
+    try:
+        res = tv_library.mark_progress(body)
+        tv_catalog.invalidate_home_cache()
+        return jsonify(ok=True, **res)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+
+
+@tv_bp.post('/watchlist')
+def tv_watchlist():
+    body = request.get_json(silent=True) or {}
+    media_type, tmdb_id, err = _parse_media_target(body, default_type='movie')
+    if err:
+        return err
+    with tv_db.tv_db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        existing = c.execute('SELECT 1 FROM watchlist WHERE media_type=? AND tmdb_id=?', (media_type, tmdb_id)).fetchone()
+        if existing:
+            c.execute('DELETE FROM watchlist WHERE media_type=? AND tmdb_id=?', (media_type, tmdb_id))
+            added = False
+        else:
+            c.execute('''
+                INSERT OR REPLACE INTO watchlist (media_type, tmdb_id, title, poster_path, backdrop_path, added_at)
+                VALUES (?,?,?,?,?,?)
+            ''', (
+                media_type, tmdb_id,
+                str(body.get('title', ''))[:200],
+                str(body.get('poster', ''))[:400],
+                str(body.get('backdrop', ''))[:400],
+                time.time(),
+            ))
+            added = True
+    tv_catalog.invalidate_home_cache()
+    return jsonify(ok=True, in_watchlist=added)
+
+
+@tv_bp.post('/react')
+def tv_react():
+    body = request.get_json(silent=True) or {}
+    media_type, tmdb_id, err = _parse_media_target(body, default_type='movie')
+    if err:
+        return err
+    reaction = body.get('reaction', 'none')
+    if reaction not in ('like', 'love', 'dislike', 'none'):
+        return jsonify(ok=False, error='Invalid reaction'), 400
+    genres = body.get('genre_ids') if isinstance(body.get('genre_ids'), list) else []
+    title = str(body.get('title', ''))[:200]
+    with tv_db.tv_db() as c:
+        if reaction == 'none':
+            c.execute('DELETE FROM reactions WHERE media_type=? AND tmdb_id=?', (media_type, tmdb_id))
+        else:
+            c.execute('''
+                INSERT OR REPLACE INTO reactions (media_type, tmdb_id, reaction, genres_json, title, updated_at)
+                VALUES (?,?,?,?,?,?)
+            ''', (media_type, tmdb_id, reaction, json.dumps(genres), title, time.time()))
+    tv_catalog.invalidate_home_cache()
+    return jsonify(ok=True, reaction=None if reaction == 'none' else reaction)
+
+
+@tv_bp.get('/downloads')
+def tv_downloads():
+    active_dl = tv_library.downloads()
+    return jsonify(
+        ok=True,
+        active=active_dl,
+        library_count=tv_library.count_titles(),
+        time=int(time.time()),
+    )
+
+
+@tv_bp.post('/sessions/<sid>/stop')
+def tv_session_stop(sid):
+    if not _SID_RE.fullmatch(sid or ''):
+        return jsonify(ok=False, error='Invalid session ID'), 400
+    manager = current_app.extensions.get('streams')
+    if manager is None:
+        abort(404)
+    return jsonify(ok=True, **manager.request('stop', {'sid': sid}))
+
+
+@tv_bp.get('/config')
+def tv_config_get():
+    cfg = tv_db.config_summary()
+    return jsonify(ok=True, config=cfg)
+
+
+@tv_bp.post('/config')
+def tv_config_post():
+    body = request.get_json(silent=True) or {}
+    if 'prefs' in body:
+        if not isinstance(body['prefs'], dict):
+            abort(400)
+        tv_db.set_prefs(body['prefs'])
+    tests = {}
+    if 'tmdb_api_key' in body:
+        key = body['tmdb_api_key']
+        if not isinstance(key, str) or len(key) > 2048 or (key and not key.isprintable()):
+            abort(400)
+        tv_db.set_secrets({'tmdb_api_key': key})
+        tv_library.changed.set()
+    if body.get('test', True) and (body.get('tmdb_api_key') or body.get('test_tmdb')):
+        tests['tmdb'] = tv_catalog.test_tmdb_connection()
+    tv_catalog.invalidate_home_cache()
+    return jsonify(ok=True, config=tv_db.config_summary(), tests=tests)
+
+
+@tv_bp.post('/scan')
+def tv_scan():
+    count = tv_library.scan(lookup=False)
+    tv_library.changed.set()
+    return jsonify(ok=True, files=count, library_count=tv_library.count_titles())
+
+
+@tv_bp.get('/frame/<key>')
+def tv_frame(key):
+    match = re.fullmatch(r'(movie|tv)-([0-9]{1,16})-([0-9]{1,6})-([0-9]{1,6})', key)
+    if not match:
+        abort(404)
+    path = tv_library.lookup((match[1], int(match[2]), int(match[3]), int(match[4])))
+    if not path:
+        abort(404)
+    st = path.stat()
+    token = hashlib.sha256(repr(('v2', st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)).encode()).hexdigest()
+    kept = core.STATE / 'frames' / (token + '.jpg')
+    if not kept.exists():
+        if not _frames.acquire(timeout=2):
+            abort(503)
+        try:
+            jpeg = b''
+            # Films open on black or on a logo. A fifth of the way in, the most typical of a few frames.
+            probe = subprocess.run([
+                core.settings.ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries', 'format=duration',
+                '-of', 'csv=p=0', f'file:{path}',
+            ], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8).stdout.strip()
+            fifth = [f'{float(probe) / 5:.2f}'] if re.fullmatch(r'[0-9]{1,6}(\.[0-9]+)?', probe) else []
+            for second in (*fifth, '2', '0'):
+                proc = subprocess.run([
+                    core.settings.ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', '-protocol_whitelist',
+                    'file', '-ss', second, '-i', f'file:{path}', '-map', '0:V:0', '-frames:v', '1',
+                    '-vf', 'scale=960:540:force_original_aspect_ratio=decrease,thumbnail=24', '-threads', '1',
+                    '-q:v', '5', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-',
+                ], stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
+                if proc.returncode == 0 and proc.stdout:
+                    jpeg = proc.stdout
+                    break
             kept.parent.mkdir(exist_ok=True)
-            partial = kept.with_suffix("." + secrets.token_hex(4))
+            partial = kept.with_suffix('.' + secrets.token_hex(4))
             partial.write_bytes(jpeg)
             partial.replace(kept)
-        if not jpeg:
-            abort(404)
-        return Response(jpeg, mimetype="image/jpeg")
+        finally:
+            _frames.release()
+    jpeg = kept.read_bytes()
+    if not jpeg:
+        abort(404)
+    return Response(jpeg, mimetype='image/jpeg')
 
-    @bp.post("/scan")
-    def scan():
-        json_body()
-        files = library.scan()
-        library.changed.set()
-        return dict(ok=True, files=files)
 
-    @bp.route("/config", methods=["GET", "POST"])
-    def configure():
-        if request.method == "POST":
-            data = json_body()
-            if set(data) != {"spotlight_sound"} or type(data["spotlight_sound"]) is not bool:
-                abort(400)
-            db.prefs(data)
-        return dict(ok=True, **config())
-
-    @bp.route("/watchlist", methods=["GET", "POST"])
-    def watchlist():
-        if request.method == "POST":
-            data = json_body()
-            if not isinstance(data.get("id"), str) or type(data.get("enabled")) is not bool:
-                abort(400)
-            db.watch(library.snapshot.group(data["id"]), data["enabled"])
-        items = [item for item in library.cards() if item["in_watchlist"]]
-        return dict(ok=True, items=sorted(items, key=lambda item: -item["saved"]))
-
-    @bp.route("/progress", methods=["GET", "POST"])
-    def progress():
-        if request.method == "POST":
-            data = json_body()
-            key = data.get("id")
-            ended = data.get("ended", False)
-            if not isinstance(key, str) or type(ended) is not bool:
-                abort(400)
-            if key not in library.snapshot.entries:
-                abort(404)
-            pos, duration = position(data.get("position")), position(data.get("duration"))
-            if not 0 < duration or pos > duration:
-                abort(400)
-            db.save(key, pos, duration, ended)
-            return dict(ok=True)
-        _, states = db.state()
-        return dict(ok=True, items=[v for k, v in states.items() if k in library.snapshot.entries])
-
-    return bp
+@tv_bp.get('/spotlights/radar')
+def tv_spotlight_radar():
+    region = request.args.get('region', REGION)
+    days = request.args.get('days', 45, type=int)
+    limit = request.args.get('limit', 20, type=int)
+    if not re.fullmatch('[A-Z]{2}', region) or not 1 <= days <= 365 or not 1 <= limit <= 100:
+        return jsonify(ok=False, error='Invalid filters'), 400
+    return jsonify(ok=True, candidates=tv_catalog.spotlight_radar(days, region, limit))

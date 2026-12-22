@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/ui.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

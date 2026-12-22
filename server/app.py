@@ -1,5 +1,7 @@
-"""Run with python -m server.app. The two listeners share a single stream manager."""
+"""Run the TV and media listeners together with python -m server.app."""
 
+from http.client import HTTPConnection, HTTPException as HTTPConnectionError
+import ipaddress
 import logging
 import os
 import re
@@ -8,37 +10,54 @@ import signal
 import subprocess
 import threading
 
-from flask import Flask, abort, redirect, request, send_from_directory
+from flask import Flask, Response, abort, redirect, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from . import streamer, tv_routes
+from . import core, streamer, tv_library, tv_routes, tv_stream_media, tv_thumbs, tv_trailer
+from urllib.parse import urlsplit
 from .config import Settings
-from .sources import LocalFolderSource
-from .tv_db import Database
-from .tv_library import Library
-
 MAX_BODY_SIZE = 16384
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 TV_CSP = ("default-src 'self'; img-src 'self' https://image.tmdb.org data:; "
           "style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src 'self' blob:; "
-          "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+          "frame-src https://www.youtube.com; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
 WORKER_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'"
 
 
 def install_handlers(app, listener_host):
     app.config["MAX_CONTENT_LENGTH"] = MAX_BODY_SIZE
     names = {name.strip().lower() for name in os.getenv("SPECTRE_ALLOWED_HOSTS", "").split(",") if name.strip()}
-    # Naming the accepted hosts turns the check on for every listener, a container's included.
-    if names or listener_host.lower() in LOOPBACK_HOSTS:
-        allowed = LOOPBACK_HOSTS | names
+    allowed = LOOPBACK_HOSTS | names
+    # A page on the internet can point its own name at this server, never a bare address.
+    addresses = listener_host.lower() not in LOOPBACK_HOSTS
 
-        @app.before_request
-        def check_host():
-            # Match the whole authority so only a numeric port can follow a trusted host.
-            host = request.headers.get("Host", "").lower()
-            match = re.fullmatch(r"(\[[0-9a-f:.]+\]|[a-z0-9_.-]+|::1)(?::[0-9]{1,5})?", host)
-            if not match or match[1].strip("[]") not in allowed:
+    def is_address(name):
+        try:
+            return bool(ipaddress.ip_address(name))
+        except ValueError:
+            return False
+
+    @app.before_request
+    def check_host():
+        # Match the whole authority so only a numeric port can follow a trusted host.
+        host = request.headers.get("Host", "").lower()
+        match = re.fullmatch(r"(\[[0-9a-f:.]+\]|[a-z0-9_.-]+|::1)(?::[0-9]{1,5})?", host)
+        name = match and match[1].strip("[]")
+        if not name or not (name in allowed or addresses and is_address(name)):
+            abort(403)
+
+    @app.before_request
+    def same_origin():
+        if request.method == "POST":
+            origin = request.headers.get("Origin")
+            if request.headers.get("Sec-Fetch-Site") == "cross-site" or (
+                origin and urlsplit(origin).netloc.lower() != request.host.lower()
+            ):
                 abort(403)
+            # sendBeacon sends the final playback position as a plain string.
+            beacon = request.path == streamer.PREFIX + "stop" and request.mimetype == "text/plain"
+            if request.content_length and not isinstance(request.get_json(force=beacon, silent=True), dict):
+                abort(400)
 
     @app.after_request
     def headers(response):
@@ -78,21 +97,23 @@ def install_handlers(app, listener_host):
 
     @app.get("/api/health")
     def health():
-        return dict(ok=True)
+        available = all(task.is_alive() for task in app.extensions.get('services', ()))
+        return dict(ok=available), 200 if available else 503
 
 
 def create_app(settings=None, source=None):
     settings = settings or Settings.from_env()
-    if source is None:
-        source = LocalFolderSource(settings.movies, settings.series)
-    library = Library(source, Database(settings.state), metadata=bool(settings.tmdb_key))
-    manager = streamer.Manager(settings, library)
+    core.configure(settings, source)
+    tv_stream_media.FFMPEG = settings.ffmpeg
+    tv_stream_media.FFPROBE = settings.ffprobe
+    tv_stream_media.GPU = settings.vaapi
+    tv_trailer.ROOT = settings.state / 'trailers'
+    tv_thumbs.ROOT = settings.state / 'thumbs'
+    tv_library.scan(lookup=False)
     app = Flask(__name__, static_folder=None)
+    app.json.ensure_ascii = False
     install_handlers(app, settings.host)
-    app.extensions.update(library=library, streams=manager)
-    app.register_blueprint(tv_routes.routes(settings, library))
-    # Same-origin delivery for TVs and WebKit. The media-only listener uses the same sessions.
-    app.register_blueprint(streamer.routes(manager))
+    app.register_blueprint(tv_routes.tv_bp)
 
     @app.get("/")
     def root():
@@ -102,6 +123,43 @@ def create_app(settings=None, source=None):
     def ping():
         return "ok", {"Content-Type": "text/plain", "Cache-Control": "no-store"}
 
+    @app.get("/tv/thumbs/<identity>/<name>")
+    def thumbnails(identity, name):
+        if not re.fullmatch(r"[a-f0-9-]{1,96}", identity) or not re.fullmatch(r"[0-9]{3}\.jpg", name):
+            abort(404)
+        return send_from_directory(tv_thumbs.ROOT / identity, name)
+
+    @app.route("/api/tv/stream/<path:action>", methods=["GET", "POST"])
+    def stream(action):
+        # Keep the low-level socket handler for FFmpeg range requests, trickle
+        # responses and live trailers. Only the TV routes cross this boundary.
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+", action) or ".." in action:
+            abort(404)
+        port = app.extensions["streams"].raw_port
+        conn = HTTPConnection("127.0.0.1", port, timeout=120)
+        headers = {"Connection": "close"}
+        if "Range" in request.headers:
+            headers["Range"] = request.headers["Range"]
+        body = request.get_data() if request.method == "POST" else None
+        url = streamer.PREFIX + action + "?" + request.query_string.decode("ascii")
+        try:
+            conn.request(request.method, url, body=body, headers=headers)
+            upstream = conn.getresponse()
+        except (OSError, HTTPConnectionError):
+            conn.close()
+            abort(503)
+        forwarded = {k: v for k, v in upstream.getheaders()
+                     if k.lower() in ("content-type", "content-length", "content-range", "accept-ranges")}
+
+        def parts():
+            while chunk := upstream.read1(128 * 1024):
+                yield chunk
+
+        response = Response(parts(), status=upstream.status, headers=forwarded)
+        response.call_on_close(upstream.close)
+        response.call_on_close(conn.close)
+        return response
+
     @app.get("/tv/")
     @app.get("/tv/<path:filename>")
     def tv(filename="index.html"):
@@ -110,54 +168,64 @@ def create_app(settings=None, source=None):
     return app
 
 
-def create_stream_app(manager):
-    app = Flask("spectre.media", static_folder=None)
-    install_handlers(app, manager.settings.stream_host)
-    app.register_blueprint(streamer.routes(manager))
-    return app
-
-
 def main(source=None):
     from waitress import create_server, wasyncore
 
     logging.basicConfig(level=logging.INFO)
+    os.umask(0o077)    # What the household watches is nobody else's business on a shared computer.
     settings = Settings.from_env()
     for executable in (settings.ffmpeg, settings.ffprobe):
         if not shutil.which(executable):
             raise SystemExit(f"Missing executable: {executable}")
     app = create_app(settings, source=source)
-    manager = app.extensions["streams"]
-    library = app.extensions["library"]
-    # One event loop owns both sockets. Stop polling before closing any descriptors.
+    media = streamer.DaemonHTTPServer(("127.0.0.1", settings.stream_port), streamer.Handler)
+    root = settings.state / "streams"
+    root.mkdir(exist_ok=True)
+    manager = media.manager = streamer.Manager(root, raw_port=media.server_port, protect=core.pace)
+    app.extensions["streams"] = manager
+    stopped = manager.shutdown
+    if settings.trailers:
+        tv_trailer.load()
+    core.set_setting("stream_active", None)
+    if (settings.state / "library.sqlite3").exists():
+        logging.getLogger(__name__).warning(
+            "library.sqlite3 comes from an earlier version. It is kept, but its history and watchlist are not carried over.")
     sockets = {}
     servers = [
         create_server(app, host=settings.host, port=settings.port, threads=12,
                       max_request_body_size=MAX_BODY_SIZE, map=sockets),
-        create_server(create_stream_app(manager), host=settings.stream_host, port=settings.stream_port,
-                      threads=6, max_request_body_size=MAX_BODY_SIZE, map=sockets),
     ]
     for server in servers:
         server.print_listen("Serving on http://{}:{}")
 
     def shutdown(*_):
-        manager.stopped.set()
+        stopped.set()
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     tasks = [
-        threading.Thread(target=library.refresh, args=(settings, manager.stopped), daemon=True),
-        threading.Thread(target=manager.supervise, daemon=True),
+        threading.Thread(target=media.serve_forever, name="stream-http", daemon=True),
+        threading.Thread(target=manager.supervise, name="stream-supervisor", daemon=True),
+        threading.Thread(target=tv_library.refresh, args=(stopped,), daemon=True),
     ]
+    if core.growing:
+        tasks.append(threading.Thread(target=tv_library.refresh_transfers, args=(stopped,), daemon=True))
+    app.extensions["services"] = tasks
     try:
         for task in tasks:
             task.start()
-        while not manager.stopped.is_set():
-            if not sockets or not all(task.is_alive() for task in tasks):
+        while not stopped.is_set():
+            if not all(server in sockets.values() for server in servers) or not all(task.is_alive() for task in tasks):
                 raise RuntimeError("Media service stopped unexpectedly")
             wasyncore.loop(timeout=.5, map=sockets, count=1)
     finally:
-        manager.close()
-        library.changed.set()
+        stopped.set()
+        tv_library.changed.set()
+        tv_thumbs.stop()
+        manager.stop_all()
+        if tasks[0].is_alive():
+            media.shutdown()
+        media.server_close()
         for server in servers:
             server.task_dispatcher.shutdown()
         wasyncore.close_all(sockets)

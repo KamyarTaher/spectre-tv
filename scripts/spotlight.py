@@ -4,17 +4,22 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / 'web/tv/spotlights'
-sys.path.insert(0, str(ROOT / 'server'))
-from tv_spotlights import (MAX_REGISTRY, check_slug, read_json, require, validate_manifest, validate_registry)
+sys.path.insert(0, str(ROOT))
+from server.config import REGION
+from server.tv_spotlights import (MAX_REGISTRY, check_slug, read_json, require, validate_manifest, validate_registry)
 import spotlight_audio
 from spotlight_validate import SECRET, manifest_for, package
 
-STUB = """// SPOTLIGHT_DRAFT. replace this marker when the original scene is ready.
+STUB = """// SPOTLIGHT_DRAFT — replace this marker when the original scene is ready.
 export function mount(ctx) {
   return { pause() {}, resume() {}, setMuted(muted) {}, dispose };
 }
@@ -72,7 +77,18 @@ def audio(args):
     require(not PACKAGES.is_symlink(), 'linked package root')
     folder = PACKAGES / check_slug(args.slug)
     m = manifest_for(folder)
+    if args.elevenlabs_prompt:
+        require(not SECRET.search(args.elevenlabs_prompt.encode()), 'possible credential in prompt')
+    if getattr(args, 'composition_plan', None) is not None:
+        require(args.composition_plan.is_file(), 'composition plan file missing')
+        require(not SECRET.search(args.composition_plan.read_bytes()), 'possible credential in composition plan')
+    if getattr(args, 'save_raw', None) is not None:
+        raw_resolved = args.save_raw.resolve()
+        require(PACKAGES.resolve() not in (raw_resolved, *raw_resolved.parents),
+                '--save-raw must point outside web/tv/spotlights')
     result = spotlight_audio.prepare(args)
+    if not result:
+        return
     data, descriptor = result
     old = m.get('audio')
     m['audio'] = descriptor
@@ -82,6 +98,30 @@ def audio(args):
     print(f"{descriptor['src']} ({len(data)} bytes)")
     if old and old['src'] != descriptor['src']:
         print(f"Move superseded {old['src']} outside the package before validation.")
+
+
+def radar(args):
+    require(1 <= args.days <= 365 and 1 <= args.limit <= 100 and re.fullmatch('[A-Z]{2}', args.region),
+            'invalid radar filters')
+    require(re.fullmatch(r'https?://[a-zA-Z0-9.-]+(:[0-9]+)?/?', args.url), 'expected Spectre base URL')
+    query = urlencode(dict(days=args.days, limit=args.limit, region=args.region))
+    with urlopen(args.url.rstrip('/') + '/api/tv/spotlights/radar?' + query, timeout=15) as response:
+        data = json.load(response)
+    require(data.get('ok') and isinstance(data.get('candidates'), list), 'invalid radar reply')
+    campaigns = {}
+    for folder in folders(PACKAGES):
+        m = manifest_for(folder)
+        campaigns.setdefault((m['media_type'], m['tmdb_id']), []).append(
+            m['slug'] + (' (enabled)' if m['enabled'] else ' (draft)'))
+    for entry in data['candidates']:
+        entry['campaigns'] = campaigns.get((entry['media_type'], entry['tmdb_id']), [])
+        if not args.json:
+            print('{date} {territory} {event} {media_type}/{tmdb_id} {title} ({original_title}) '
+                  'art={artwork} {rationale} {campaigns}'.format(**entry))
+    if args.json:
+        print(json.dumps(data['candidates'], ensure_ascii=False))
+    elif not data['candidates']:
+        print('No upcoming releases in the cached catalog.')
 
 
 def validate(args):
@@ -100,7 +140,7 @@ def validate(args):
     result = dict(version=1, spotlights=published)
     validate_registry(result)
     if build:
-        data = encode(result) if published else b'{"version":1,"spotlights":[]}\n'
+        data = encode(result) if published else b'{"version": 1, "spotlights": []}\n'
         require(len(data) <= MAX_REGISTRY, 'oversized registry')
         atomic(registry, data)
     elif not slug:
@@ -116,27 +156,41 @@ def validate(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    scan = sub.add_parser('radar')
+    scan.add_argument('--url', default='http://127.0.0.1:8092')
+    scan.add_argument('--days', type=int, default=45)
+    scan.add_argument('--region', default=REGION)
+    scan.add_argument('--limit', type=int, default=20)
+    scan.add_argument('--json', action='store_true')
     create = sub.add_parser('new')
     create.add_argument('slug')
     create.add_argument('--type', '--media-type', choices=['movie', 'tv'], required=True)
     create.add_argument('--id', '--tmdb-id', type=int, required=True)
     create.add_argument('--start', required=True)
     create.add_argument('--end', required=True)
-    create.add_argument('--kicker', default='Spotlight')
+    create.add_argument('--kicker', default='Premiere')
     create.add_argument('--countdown')
     sound = sub.add_parser('audio')
     sound.add_argument('slug')
-    sound.add_argument('--source', type=Path, required=True)
+    sources = sound.add_mutually_exclusive_group(required=True)
+    sources.add_argument('--source', type=Path)
+    sources.add_argument('--elevenlabs-prompt')
+    sources.add_argument('--composition-plan', type=Path)
     sound.add_argument('--duration', type=float, default=24)
     sound.add_argument('--start-sec', '--start', type=float, default=0)
     sound.add_argument('--crossfade', type=float, default=1)
+    sound.add_argument('--kind', choices=['music', 'sound'], default='music')
+    sound.add_argument('--model', choices=(*spotlight_audio.MUSIC_MODELS, spotlight_audio.SOUND_MODEL),
+                       help='defaults to music_v2_5 for music and eleven_text_to_sound_v2 for sound')
+    sound.add_argument('--save-raw', type=Path, help='optional path outside web/tv/spotlights to archive raw ElevenLabs audio')
+    sound.add_argument('--dry-run', action='store_true')
     check = sub.add_parser('validate')
     check.add_argument('slug', nargs='?')
     check.add_argument('--published', action='store_true', help='require registry to match enabled packages')
     sub.add_parser('build-registry')
     args = parser.parse_args(argv)
     try:
-        {'new': new, 'audio': audio, 'validate': validate, 'build-registry': validate}[args.command](args)
+        {'radar': radar, 'new': new, 'audio': audio, 'validate': validate, 'build-registry': validate}[args.command](args)
     except (ValueError, OSError, ImportError, subprocess.SubprocessError, KeyError, TypeError,
             AttributeError, OverflowError, RecursionError) as exc:
         print(f'spotlight: {exc}', file=sys.stderr)

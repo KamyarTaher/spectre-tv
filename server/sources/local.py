@@ -10,8 +10,8 @@ from .base import Entry, Source, file_identity
 
 VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".webm", ".ts", ".mov", ".m2ts"}
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])(?:s(\d{1,2})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{1,3}))(?!\d)")
-EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])(?:ep?|episode|épisode)[ ._-]*(\d{1,4})(?!\d|[pi]\b)")
-SEASON = re.compile(r"(?i)(?<![a-z0-9])(?:s|season|saison)[ ._-]*(\d{1,2})(?!\d)")
+EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])(?:ep?|episode)[ ._-]*(\d{1,4})(?!\d|[pi]\b)")
+SEASON = re.compile(r"(?i)(?<![a-z0-9])(?:s|season)[ ._-]*(\d{1,2})(?!\d)")
 YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d|x\d)")
 # The usual names of what comes with a film: "Film (2012)-trailer.mkv", "Film (2012)/Extras/".
 EXTRA = re.compile(r"(?i)-(?:trailer|featurette|behindthescenes|deleted|interview|scene|short)$")

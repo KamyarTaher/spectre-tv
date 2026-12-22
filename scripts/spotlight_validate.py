@@ -5,13 +5,13 @@ from pathlib import Path
 import re
 import subprocess
 
-from tv_spotlights import THEME, read_json, require, validate_manifest
+from server.tv_spotlights import THEME, read_json, require, validate_manifest
 from spotlight_audio import MAX_AUDIO, verify_audio
 
 JS_MAX, CSS_MAX, ART_MAX = 48 * 1024, 16 * 1024, 1536 * 1024
 SECRET = re.compile(rb'(?i)(?:\b(?:sk[-_]|gh[pousr]_)[\w-]{14,}|-----BEGIN [\w ]*PRIVATE KEY|'
-                    rb'\b(?:x-api-key|api[_-]?key|access[_-]?token|authorization|password|secret)\b["\x27 ]*[:=]|'
-                    rb'\bbearer\s+[\w.-]{10,})')
+                    rb'\b(?:xi-api-key|api[_-]?key|access[_-]?token|authorization|password|secret)\b["\x27 ]*[:=]|'
+                    rb'\bbearer\s+[\w.-]{10,}|ELEVENLABS_API_KEY)')
 
 
 def css_check(text, assets):

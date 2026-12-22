@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 
 def file_identity(stat):
@@ -28,6 +28,22 @@ class Entry:
     tmdb_id: int | None = None
     modified: float = 0
     identity: tuple[int, int, int, int] | None = None
+    progress: float = 1.0  # Fraction of the file present, from 0 to 1.
+    speed: int = 0         # Bytes per second.
+
+
+class PieceFile(Protocol):
+    """An open reader implementing the spectre_lt.stream.LtPieceFile interface.
+
+    Playback owns the reader until close. Browsing uses Entry alone.
+    """
+    size: int
+
+    def blocks_allowed(self) -> bool: ...
+    def handed_bytes(self, start_byte: int) -> int: ...
+
+    def read(self, offset: int, length: int, **kwargs) -> bytes: ...
+    def close(self) -> None: ...
 
 
 class Source(ABC):
@@ -38,8 +54,11 @@ class Source(ABC):
         """Enumerate the current snapshot. Each key must be unique and stable."""
 
     @abstractmethod
-    def resolve(self, entry: Entry) -> Path:
-        """Return a trusted, absolute local path, or raise FileNotFoundError.
+    def resolve(self, entry: Entry) -> Path | PieceFile:
+        """Return an absolute path or an open piece reader, or raise FileNotFoundError.
 
         Recheck availability and containment here. Keep the file stable while it plays.
         """
+
+    def pace(self, playing: dict) -> None:
+        """Share the network with playback. Empty when nothing plays. Must return at once and never raise."""

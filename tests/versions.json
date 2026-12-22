@@ -1,0 +1,42 @@
+{
+ "/tv/brand-intro.mp4": {
+  "v": "33",
+  "sha": "a1e0ab23a030bd92"
+ },
+ "/tv/home.js": {
+  "v": "1",
+  "sha": "c480aa7cc32749d3"
+ },
+ "/tv/intro.js": {
+  "v": "34",
+  "sha": "8004e26c7d394718"
+ },
+ "/tv/launch.js": {
+  "v": "1",
+  "sha": "819c510fd0691671"
+ },
+ "/tv/player.css": {
+  "v": "57",
+  "sha": "ed7ba3e4f4ddd8ce"
+ },
+ "/tv/player.js": {
+  "v": "78",
+  "sha": "41ba9d7360e70a40"
+ },
+ "/tv/spotlights/runtime.js": {
+  "v": "63",
+  "sha": "7000307003bb4613"
+ },
+ "/tv/spotlights/worker.js": {
+  "v": "60",
+  "sha": "95a96620cce1aab9"
+ },
+ "/tv/tv.css": {
+  "v": "76",
+  "sha": "5a45b00d5fce791f"
+ },
+ "/tv/tv.js": {
+  "v": "83",
+  "sha": "0519639ecc5e75f8"
+ }
+}

@@ -7,10 +7,10 @@ import math
 import os
 from pathlib import Path
 import re
-import stat
 import time
 
-DEFAULT_REGISTRY = Path(__file__).resolve().parents[1] / 'web/tv/spotlights/registry.json'
+from . import core
+
 FIELDS = {'schema_version', 'slug', 'enabled', 'media_type', 'tmdb_id', 'starts_at', 'ends_at',
           'priority', 'kicker', 'countdown_to', 'placement', 'entry', 'style', 'fallback_palette', 'audio'}
 THEME = re.compile(r'theme\.([0-9a-f]{8,64})\.(mp3|m4a)')
@@ -29,21 +29,9 @@ def _unique(pairs):
 
 
 def read_json(path, limit=16384):
-    error = 'missing, linked or non-regular ' + path.name
-    if not hasattr(os, 'O_NOFOLLOW'):
-        require(not path.is_symlink(), error)
-    # O_NONBLOCK avoids waiting for a writer if a FIFO replaces the registry.
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ValueError(error) from exc
-    try:
-        require(stat.S_ISREG(os.fstat(fd).st_mode), error)
-        with os.fdopen(fd, 'rb', closefd=False) as stream:
-            data = stream.read(limit + 1)
-    finally:
-        os.close(fd)
+    require(not path.is_symlink() and path.is_file(), 'missing or linked ' + path.name)
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
     require(len(data) <= limit, 'oversized ' + path.name)
     return json.loads(data.decode('utf-8'), object_pairs_hook=_unique)
 
@@ -85,11 +73,11 @@ def validate_manifest(m, slug=None, *, published=False):
             and all(isinstance(v, str) and re.fullmatch('#[0-9a-fA-F]{6}', v) for v in palette.values()),
             'invalid fallback_palette')
     audio = m.get('audio')
-    if audio is not None:
+    if m['enabled'] or audio is not None:
         require(isinstance(audio, dict) and audio.keys() == {'src', 'origin', 'gain', 'sample_rate', 'loop_samples'},
                 'audio required with src, origin, gain, sample_rate and loop_samples')
         require(isinstance(audio['src'], str) and THEME.fullmatch(audio['src'])
-                and audio['origin'] == 'source'
+                and audio['origin'] in ('source', 'elevenlabs')
                 and type(audio['gain']) in (int, float) and 0 < audio['gain'] <= 1
                 and type(audio['sample_rate']) is int and audio['sample_rate'] == 48000
                 and type(audio['loop_samples']) is int and 15 * 48000 <= audio['loop_samples'] <= 150 * 48000,
@@ -122,11 +110,11 @@ def _load(path, identity):
         return ()
 
 
-def registry(default=DEFAULT_REGISTRY):
+def registry():
     if os.environ.get('SPECTRE_SPOTLIGHTS_ENABLED') == '0':
         return ()
     configured = os.environ.get('SPECTRE_SPOTLIGHTS_REGISTRY')
-    path = Path(configured) if configured is not None else default
+    path = Path(configured) if configured is not None else core.settings.web / 'spotlights' / 'registry.json'
     try:
         if not path.is_absolute():
             return ()
@@ -136,9 +124,9 @@ def registry(default=DEFAULT_REGISTRY):
         return ()
 
 
-def select(now=None, *, default=DEFAULT_REGISTRY):
+def select(now=None):
     """Order is precomputed on publication. The end instant is inclusive."""
-    entries = registry(default)
+    entries = registry()
     if not entries:
         return None, None
     now = time.time() if now is None else now

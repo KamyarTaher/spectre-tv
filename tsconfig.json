@@ -4,21 +4,16 @@
     "checkJs": true,
     "noEmit": true,
     "target": "ES2022",
-    "lib": [
-      "ES2022",
-      "DOM",
-      "DOM.Iterable"
-    ],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": false,
     "skipLibCheck": true,
-    "types": [],
-    "module": "ESNext"
+    "types": []
   },
   "include": [
     "web/tv/types.d.ts",
     "web/tv/*.js",
-    "web/tv/spotlights/**/*.js",
-    "webos/launcher.js"
+    "webos/launcher.js",
+    "web/tv/spotlights/**/*.js"
   ],
   "exclude": [
     "web/tv/vendor/**"

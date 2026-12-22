@@ -3,10 +3,6 @@ function safe(fn) {
   try { fn(); } catch (_) { /* Detached or closed resources are already silent. */ }
 }
 
-function hexColor(value) {
-  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
-}
-
 function soundtrack({manifest, base, autoplay, isTV = false, prewarm = false, signal, changed}) {
   let context, gain, buffer, decoding, source, started, fade, unlock;
   let paused = true, blocked = !autoplay, master = false, localMute = false;
@@ -55,8 +51,9 @@ function soundtrack({manifest, base, autoplay, isTV = false, prewarm = false, si
     safe(() => node.load());
   }
 
-  // Leave long suites compressed. On desktop/mobile preload before reveal;
-  // on single-decoder TVs (LG webOS), defer <audio> allocation until resume().
+  // Leave long suites compressed. On desktop/mobile preload behind the launch film;
+  // on LG webOS never allocate a second HTMLMediaElement while the launch intro
+  // owns the TV's single hardware media pipeline.
   if (streaming && !(isTV && prewarm)) ensureMedia();
   try { localMute = localStorage.getItem('spectre_spotlight_muted') === '1'; } catch (_) {}
   const muted = () => !master || localMute || blocked || !theme || (streaming ? audioUnsupported : !window.AudioContext);
@@ -274,8 +271,7 @@ function claimSoundtrack(manifest, base, autoplay, sharedAudio, changed, {isTV =
 export function mount({root, overRoot = null, heroEl, overEl = overRoot, surface = 'home', item, manifest,
                        isTV, isMobile, reducedMotion, autoplay, onMute, sharedAudio = true, prewarm = false}) {
   const {slug, revision, fallback_palette: colors} = manifest;
-  if (!colors || ![colors.base, colors.ambient, colors.highlight].every(hexColor) ||
-      !/^[a-z0-9-]+$/.test(slug) || !/^[a-f0-9]{12}$/.test(revision) ||
+  if (!colors || !/^[a-z0-9-]+$/.test(slug) || !/^[a-f0-9]{12}$/.test(revision) ||
       !['home', 'detail'].includes(surface)) throw Error('Invalid campaign');
   const base = '/tv/spotlights/' + slug + '/';
   const lifetime = new AbortController();
@@ -382,21 +378,14 @@ export function mount({root, overRoot = null, heroEl, overEl = overRoot, surface
   function paint(changes) {
     if (changes.length > maxLayers * 3) throw Error('Layer budget');
     const before = layers.length;
-    for (const {id, className, parent, over, opacity, transform, color} of changes) {
-      if (!Number.isInteger(id) || id < 0 || id >= maxLayers) throw Error('Layer ID');
-      if (color !== undefined && !hexColor(color)) throw Error('Layer color');
-      if (className !== undefined) {
-        if (id !== layers.length || typeof className !== 'string' || !/^[a-z][\w-]{0,47}$/.test(className))
-          throw Error('Layer name or order');
-        if (parent !== undefined && (!Number.isInteger(parent) || parent < 0 || parent >= id))
-          throw Error('Layer parent');
+    for (const {id, className, parent, over, opacity, transform} of changes) {
+      if (className) {
+        if (layers.length >= maxLayers || id !== layers.length) throw Error('Layer count');
         const layer = document.createElement('div');
         layer.className = className;
-        const container = parent === undefined ? stages[over && overRoot ? 1 : 0].shadow : layers[parent];
-        container.appendChild(layer);
+        (layers[parent] || stages[over && overRoot ? 1 : 0].shadow).appendChild(layer);
         layers.push(layer);
       } else {
-        if (id >= layers.length) throw Error('Unknown layer');
         if (opacity != null) layers[id].style.opacity = String(Math.min(1, Math.max(0, opacity)));
         if (transform != null && typeof transform === 'string' && transform.length <= 512) {
           layers[id].style.transform = transform;
@@ -505,7 +494,7 @@ export function mount({root, overRoot = null, heroEl, overEl = overRoot, surface
         canvas.height = dimensions.height;
         return canvas.transferControlToOffscreen();
       });
-      worker = new Worker('/tv/spotlights/worker.js', {type: 'module'});
+      worker = new Worker('/tv/spotlights/worker.js?v=60', {type: 'module'});
       worker.onerror = worker.onmessageerror = visualFallback;
       worker.onmessage = ({data}) => {
         if (signal.aborted || visualFailed) return;
@@ -579,8 +568,8 @@ export function mount({root, overRoot = null, heroEl, overEl = overRoot, surface
     root.classList.add('visible');
     overRoot?.classList.add('visible');
   }
-  // Avoid a redundant opacity transition on initial reveal while leaving later
-  // pause/resume fades intact.
+  // Home already dissolves in over the film. Avoid a second opacity
+  // transition on the stages and leave later pause/resume fades intact.
   function finishPrewarm() {
     if (!prewarm) return;
     prewarm = false;

@@ -1,45 +1,15 @@
 # Spectre TV
 
-Spectre TV plays a local movie and series library in a browser, an LG webOS launcher or a small Swift WebKit app for macOS. It serves one household, with a shared watchlist, shared playback history and a limit of two concurrent streams.
+Spectre TV plays films and series you already have. Point it at two folders and open the TV page in a browser. You can browse with a remote, resume an episode, keep a watchlist and change audio or subtitles during playback. Everyone who uses this server shares the same library and history.
 
-The catalog works offline with filenames and frames from your videos. An optional TMDB key adds artwork and summaries. The repository contains no movies or ready-made Spotlight scenes.
+![Home](docs/screenshots/home.webp)
+![Player with subtitles](docs/screenshots/player.webp)
 
-![Spectre TV Home with ambient 3D hero stage and media spec badges](docs/screenshots/home.webp)
-![Spectre TV Cinema Player with chapter Skip Intro and keyboard shortcuts](docs/screenshots/player.webp)
-
-*Screenshots show a local demo library featuring an excerpt of [Tears of Steel](https://mango.blender.org/about/) © Blender Foundation ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)) alongside generated gradient test clips.*
+Spectre includes no films. It works offline with file names and pictures taken from your videos. An optional TMDB key adds artwork, credits, recommendations, search suggestions and upcoming titles. You can save a title you discover there. Play appears only when a source has the film or episode.
 
 ## Quick start
 
-Organize your files under a common directory. The default is `./media`.
-
-```text
-media/
-  Movies/
-    Synthetic Clip (2012).mkv
-  Series/
-    Fixture Series/
-      Season 01/
-        Fixture Series S01E01.mp4
-        Fixture Series S01E02.mp4
-```
-
-The scanner skips hidden entries, symbolic links, empty files and samples. It recognizes `S01E02`, `1x02` and `Season 01/E02`. Add `{tmdb-123}` to a movie filename or series directory to specify a TMDB ID. Use your title's actual ID.
-
-### Docker Compose
-
-From the repository root, with a recent Docker Compose installation, run
-
-```sh
-mkdir -p media/Movies media/Series
-docker compose up --build -d --wait
-```
-
-Open [Spectre TV](http://127.0.0.1:8092/tv/). To use another library, set `SPECTRE_MEDIA_DIR` to its absolute path before starting Compose. The container runs as UID 10001 and needs read access. Compose mounts media read-only and stores SQLite and temporary stream files in the `state` volume. Use `docker compose down` to stop the service while retaining that volume.
-
-### Python
-
-Use Python 3.11 or newer on macOS or Linux. Install FFmpeg 5.1 or newer and the matching FFprobe with H.264, AAC and libx264 support. Playback uses `-readrate` to limit how fast FFmpeg reads ahead. From the repository root, run
+Use Linux or macOS, Python 3.11 or newer, and FFmpeg and FFprobe 6.1 or newer. Choose an FFmpeg build with libx264 and AAC. Run these commands from the repository root.
 
 ```sh
 python3 -m venv .venv
@@ -49,111 +19,96 @@ mkdir -p media/Movies media/Series
 python -m server.app
 ```
 
-Open [the TV interface](http://127.0.0.1:8092/tv/). Use **Settings → Scan library** after adding files. The scanner also runs at startup and every five minutes by default. Reload Home to see new files or updated art.
-
-## Network and configuration
-
-Spectre TV has no account system. Anyone who can reach it can play the library and change shared history. Keep it on a trusted network. The Python defaults bind both listeners to loopback. Compose publishes only `127.0.0.1:8092:8092`. Inside the container the API listens on the Docker bridge so port forwarding works. The media-only port stays internal.
-
-A TV cannot reach the server through the TV's own loopback address. For a second device, explicitly configure a trusted LAN interface or a private reverse proxy on the server. Forward the entire origin, including `/tv/` and `/api/`. Only the API listener is needed. Never expose the service directly to the internet.
-
-Each Python listener bound to loopback accepts the HTTP `Host` names `127.0.0.1`, `localhost` and `::1`. If a private reverse proxy forwards a LAN hostname, set `SPECTRE_ALLOWED_HOSTS=tv.home.arpa,media.home.arpa` before starting the server. Use exact names without schemes, ports or paths. This setting leaves the bind addresses unchanged. It also turns the check on for a listener bound to another address: Compose sets it to `localhost,127.0.0.1`.
-
-| Environment variable | Python default | Purpose |
-| --- | --- | --- |
-| `SPECTRE_MEDIA_DIR` | `./media` | Parent of Movies and Series |
-| `MOVIES_DIR`, `SERIES_DIR` | `Movies`, `Series` under the media root | Override each directory independently |
-| `SPECTRE_STATE_DIR` | `./state` | Writable SQLite and stream workspace |
-| `SPECTRE_HOST`, `SPECTRE_PORT` | `127.0.0.1`, `8092` | Web UI, API and same-origin playback |
-| `SPECTRE_STREAM_HOST`, `SPECTRE_STREAM_PORT` | `127.0.0.1`, `8093` | Media-only listener sharing the same sessions |
-| `SPECTRE_ALLOWED_HOSTS` | unset (`localhost,127.0.0.1` in Compose) | Comma-separated Host names accepted besides the loopback ones |
-| `SPECTRE_SCAN_INTERVAL` | `300` | Seconds between scans. Set to `0` for startup and manual scans only |
-| `FFMPEG`, `FFPROBE` | `ffmpeg`, `ffprobe` | Executable names or paths |
-| `SPECTRE_VAAPI_DEVICE` | unset | Optional Linux render device |
-| `TMDB_API_KEY` | unset | Your TMDB v3 API key |
-| `SPECTRE_WEB_DIR` | `web/tv` in this repository | Alternate static UI root |
-| `SPECTRE_SPOTLIGHTS_REGISTRY` | `spotlights/registry.json` under the UI root | Absolute path to a published registry |
-| `SPECTRE_SPOTLIGHTS_ENABLED` | enabled | Set to `0` to disable Spotlights |
-
-Compose passes through `TMDB_API_KEY` and `SPECTRE_SCAN_INTERVAL` and uses `SPECTRE_MEDIA_DIR` as the host mount. Set additional container variables in [docker-compose.yml](docker-compose.yml).
-
-## Playback
-
-Compatible H.264 MP4 files play directly with HTTP byte ranges. Indexed H.264 Matroska files can be remuxed into HLS without re-encoding the video. The server reads Matroska cues, caches probe and cue metadata in SQLite (invalidated automatically when a file changes), pre-probes titles in the background when you open Details, builds a keyframe-aligned playlist and restarts FFmpeg at a distant cut on seek. Compatible HEVC clients can request fragmented MP4. Other files use H.264 transcoding up to 1080p. Seek time depends on the index, keyframe spacing, storage and decoder.
-
-One limit to know before you start: **subtitles are not supported yet**, neither embedded tracks nor `.srt` files beside a film. HDR video that has to be transcoded is converted to ordinary colours when FFmpeg has the `zscale` filter (most Linux packages and the Docker image) or is version 8 or newer. An older build without it still plays the film, but pale.
-
-Software transcoding is the default. For Intel VAAPI on Linux, set `SPECTRE_VAAPI_DEVICE=/dev/dri/renderD128` and grant the service access to that device. In Compose, enable the commented device, render group and environment entries, then set `RENDER_GID=$(stat -c %g /dev/dri/renderD128)` in the environment. The image includes the Intel media driver on amd64. If hardware encoding fails, unset the device and restart.
-
-The TV UI supports pointer input, arrow keys, Enter and Escape or Back. Press `/` to search. Series details group episodes by season tabs with watched markers. During playback, Space toggles play and pause, `←`/`→` seek ten seconds, `F` toggles fullscreen, and Matroska chapters surface **Skip Intro / Recap / Credits** and **Next Episode** prompts automatically. Audio selection appears when more than one track is present.
-
-## Launchers
-
-- **macOS** requires the macOS 13.3 or newer SDK and the Swift command-line tools. Run `bash macos/build.sh`, then open `macos/build/Spectre TV.app`. The Swift shell uses the system WebKit framework. Budget roughly 280 KB for the executable, excluding icons. The tested arm64 build was 238 KB. The default `CODESIGN_ID=-` signs ad hoc. Set `OUT_DIR` to change the output directory.
-- On first launch, enter the server address. **Spectre TV → Server → Change Server** updates the saved address in UserDefaults. `SPECTRE_SERVER_URL` overrides the saved value at launch. Use an HTTP or HTTPS origin including the port when needed.
-- **LG webOS** uses `python3 webos/build_ipk.py` to create `webos/build/spectre-tv.ipk`. Install that package on a developer-enabled TV. Enter the server origin and choose **Connect**. The launcher remembers a working address. Press a key during the next launch to edit it.
-
-## Source adapters
-
-[Source](server/sources/base.py) has two methods. `scan()` yields one `Entry` per playable file. `resolve(entry)` returns an absolute local `Path` after rechecking availability and access. The web client sees an opaque ID. Only entries in the current snapshot can be resolved. Keep keys stable to retain watch history. Use the same title and year across a show's episodes.
-
-For example, save this as a separate Python entry point beside the `server` directory and pass the path of a file you own.
-
-```python
-from pathlib import Path
-import sys
-
-from server.app import main
-from server.sources import Entry, Source
-
-
-class SingleMovie(Source):
-    def __init__(self, path):
-        self.path = path.resolve(strict=True)
-
-    def scan(self):
-        if self.path.is_file():
-            yield Entry(key=self.path.name, title=self.path.stem)
-
-    def resolve(self, entry):
-        if entry.key != self.path.name or not self.path.is_file():
-            raise FileNotFoundError
-        return self.path
-
-
-main(source=SingleMovie(Path(sys.argv[1])))
-```
-
-See [LocalFolderSource](server/sources/local.py) for folder traversal, containment checks and episode parsing.
-
-## 3D Spotlights & Ambient Hero Stage
-
-Out of the box, the Home hero runs a lightweight procedural 3D `OffscreenCanvas` ambient stage (aurora ribbons and parallax bokeh in a dedicated worker, with a 2D fallback). It pauses automatically when hidden, during playback, or under `prefers-reduced-motion`, can be toggled under **Settings → Playback**, and yields whenever a scheduled Spotlight is active.
-
-The Home and Details views can also load a scheduled scene for a matching local title. A module worker draws on OffscreenCanvas or updates decorative layers. The UI owns timing, audio and input. It falls back to static art when motion is reduced or unsupported.
-
-The [registry](web/tv/spotlights/registry.json) starts empty. To author a scene, install the development dependencies below, then run `python scripts/spotlight.py new --help`. Replace the draft in `scene.js`, style it in `scene.css` and set `enabled` in its manifest. The [scene types](web/tv/types.d.ts) document the worker API. Optional audio can be prepared from your own file with `python scripts/spotlight.py audio SLUG --source PATH`.
-
-Use `python scripts/spotlight.py build-registry` to validate and publish locally. Author only trusted code and assets. Rebuild the Docker image after updating the UI or scenes.
-
-## Verification
-
-Use Node.js 22 or newer and the Python environment above. The Spotlight audio test also needs an FFmpeg build with libmp3lame. All media tests generate synthetic video and audio in temporary directories.
+Open [Spectre TV](http://127.0.0.1:8092/tv/). Add your videos to the folders and select **Scan** in Settings. If your files are already elsewhere, set `MOVIES_DIR` and `SERIES_DIR` before starting the server. No need to move or copy them.
 
 ```sh
-python -m pip install -r requirements-dev.txt
-npm ci --ignore-scripts
-python -m unittest discover -s tests
-ruff check --select F,E9 server scripts tests
-node --test tests/ui.test.mjs
-npm run typecheck
-python scripts/spotlight.py validate --published
+MOVIES_DIR="/path/to/films" SERIES_DIR="/path/to/shows" python -m server.app
 ```
 
-See [Contributing](CONTRIBUTING.md) for review requirements and [Security](SECURITY.md) for the threat model and private reporting instructions.
+The server reads your videos in place. It keeps its index, watch history, preferences, cached artwork, trailers and temporary video segments under `state/`. Give the server write access to that directory and keep it outside the media folders.
 
-## Credits and license
+## Naming your files
 
-This product uses the TMDB API but is not endorsed or certified by TMDB. Enabling metadata sends title queries or IDs to [TMDB](https://www.themoviedb.org/) and loads images from its image service. The API key stays on the server. Disable it by removing the key and restarting. If you enable TMDB metadata in a shared or public deployment, follow [TMDB's attribution requirements](https://developer.themoviedb.org/docs/faq) (including displaying an official TMDB logo alongside the disclaimer).
+```text
+media/
+  Movies/
+    Big Buck Bunny (2008).mp4
+    Big Buck Bunny (2008).en.srt
+    Big Buck Bunny (2008).es.forced.srt
+  Series/
+    Example Show (2024)/
+      Season 01/
+        Example Show S01E01.mkv
+        Example Show S01E02.mkv
+```
 
-Spectre TV is released under the [MIT License](LICENSE). The bundled unmodified HLS.js light build (`web/tv/vendor/hls.light.min.js`, v1.6.15) retains its upstream [license](web/tv/vendor/hls.LICENSE) and full [third-party licenses and notices](web/tv/vendor/THIRD_PARTY_NOTICES.txt) (complete Apache License 2.0 text, `eventemitter3` MIT license, `url-toolkit`, and `@svta/common-media-library` notices). Building the Docker image installs Debian's packaged `ffmpeg`; review [FFmpeg licensing guidance](https://www.ffmpeg.org/legal.html) before redistributing built container images.
+The scanner recognizes MP4, M4V, MKV, WebM, MOV, AVI, TS and M2TS. Use `S01E02`, `1x02` or a numbered episode in a season folder. A year helps distinguish remakes. To choose an exact TMDB match, add a tag such as `{tmdb-12345}` to the movie name or show folder. Hidden files, symbolic links, empty files, samples and common extras are skipped.
+
+Keep SRT, WebVTT, ASS or SSA subtitles next to the film or episode. Use the same base name, optionally followed by a language code and `.forced` or `.sdh`. A plain `Film.srt` works too. Spectre reads UTF-8, UTF-16 with a byte order mark and older Windows-1252 files. Text is converted to WebVTT. Image subtitles and advanced ASS styling are unsupported.
+
+## Docker Compose
+
+Create the two media folders above, or set `SPECTRE_MEDIA_DIR` to a directory containing `Movies` and `Series`. Then run
+
+```sh
+docker compose up --build
+```
+
+Visit [the TV page](http://127.0.0.1:8092/tv/). Compose mounts the library read-only and saves state in a named volume. The container runs as user 10001, who needs to be able to read your videos. Only the TV port is published on the host, on loopback. Use `docker compose down` to stop it.
+
+## Settings
+
+The TV settings control the opening sound, next episode, preferred audio and subtitle languages, and subtitle size. Audio defaults to the original track when tagged, then the file default. Subtitles start off. A track you choose for a series is remembered across its episodes.
+
+You can also enter or clear a TMDB key and see the names of your folders. The key is saved in a file readable by the server user only. An environment key takes precedence. Set folder paths on the server.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `SPECTRE_MEDIA_DIR` | `media` | Parent of the two media folders |
+| `MOVIES_DIR`, `SERIES_DIR` | `Movies`, `Series` under the media directory | Override either folder |
+| `SPECTRE_STATE_DIR` | `state` | Writable data and cache directory |
+| `SPECTRE_SCAN_INTERVAL` | `300` | Seconds between scans. Set to `0` for startup and manual scans only |
+| `SPECTRE_LANGUAGE` | `en-US` | Metadata language and region for dates, ratings and trailers |
+| `TMDB_API_KEY` | Empty | TMDB API key or read access token |
+| `FFMPEG`, `FFPROBE` | Commands on PATH | Override the media tools |
+| `SPECTRE_VAAPI_DEVICE` | Empty | Optional Linux VAAPI render device, such as `/dev/dri/renderD128` |
+| `SPECTRE_HOST`, `SPECTRE_PORT` | `127.0.0.1`, `8092` | TV listener |
+| `SPECTRE_STREAM_PORT` | `8093` | Internal loopback listener for the player and FFmpeg |
+| `SPECTRE_ALLOWED_HOSTS` | Loopback names | Comma-separated additional hostnames, without ports. A listener other than loopback also accepts IP addresses |
+
+## Optional integrations
+
+Each integration can be turned off independently. Restart the server after changing environment variables.
+
+- **Folders** are the default source. Set `SPECTRE_LOCAL=0` to disable them. The [source interface](server/sources/base.py) lets another source supply the same movie and episode information.
+- **TMDB** uses title and year for matching and receives search terms and title IDs when configured. Matches run in the background. Set `SPECTRE_TMDB=0` to disable it even with a saved key. This product uses the TMDB API but is not endorsed or certified by TMDB.
+- **IntroDB** can fill missing chapter markers using the show’s IMDb ID, season and episode. Set `SPECTRE_INTRODB=0` to rely on chapters in the file.
+- **Trailers** use yt-dlp and FFmpeg. Install with `python -m pip install -U yt-dlp` in the same environment. The Docker image includes it. Availability depends on YouTube and your region. Set `SPECTRE_TRAILERS=0` to disable trailer lookup and serving.
+- **spectre-lt** can play a video while it arrives. It is off unless you set `SPECTRE_TORRENTS_DIR`. See [Watch while it downloads](#watch-while-it-downloads).
+
+## Watch while it downloads
+
+[spectre-lt](https://github.com/KamyarTaher/spectre-lt) is a separate daemon that downloads a torrent and lets a player read any part of it at once. Install it in the same environment and start it beside the server. It needs libtorrent 2.0 or newer: `python -m pip install libtorrent`, or `apt install python3-libtorrent` with an environment made by `python3 -m venv --system-site-packages .venv`.
+
+```sh
+python -m pip install "spectre-lt @ git+https://github.com/KamyarTaher/spectre-lt@v0.4.1"
+mkdir -p torrents
+spectre-lt &
+SPECTRE_TORRENTS_DIR=torrents python -m server.app
+```
+
+Put your own `.torrent` files, or text files ending in `.magnet`, in that folder. The titles appear within seconds, play while they arrive and stay in the library afterwards. The daemon shares what it downloads with other people, so use only what you may receive and share, such as [Blender's open films](https://studio.blender.org/films/). Spectre TV does not search for these files.
+
+Both processes must see the same socket and data folder. Set `SPECTRE_LT_SOCK` and `SPECTRE_LT_DATA_DIR` for both if you change the defaults. Without the daemon its titles are missing and your folders keep working. The Compose setup runs the folders only.
+
+## Playback and limits
+
+Spectre serves compatible files directly with byte ranges. Otherwise it remuxes the video into HLS when possible or converts it to H.264. Software encoding is the default. High-resolution video may need a fast CPU. On Linux you can give the server access to a VAAPI device. The Compose file shows the device and group settings.
+
+The player supports two simultaneous viewing sessions. A title page can quietly prepare a local video before you press Play. Seeking previews appear after the server builds the thumbnail sheet. For a growing file, large jumps can take time while the required pieces arrive.
+
+The server has no sign-in. Anyone who can reach it can watch the videos and change the shared settings and history. Keep it on loopback or restrict access to trusted devices through an authenticated proxy. See [Security](SECURITY.md) before connecting a TV on another device. The [webOS](webos/) and [Mac](macos/) launchers open the same TV page.
+
+The first version of this repository kept its history in `library.sqlite3`. This one starts a new history and leaves that file alone.
+
+For tests and development, see [Contributing](CONTRIBUTING.md). The screenshots show [Blender's open films](https://studio.blender.org/films/) © Blender Foundation, [CC BY](https://creativecommons.org/licenses/by/4.0/).

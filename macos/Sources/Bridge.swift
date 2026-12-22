@@ -20,7 +20,7 @@ final class SpectreBridge: NSObject, WKScriptMessageHandler {
         host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     }
 
-    static func userScript(insetTop: Int, insetLeft: Int, fullscreen: Bool) -> WKUserScript {
+    static func userScript(insetTop: Int, fullscreen: Bool, zoom: Double) -> WKUserScript {
         let js = """
         (function () {
           if (window !== window.top) return;
@@ -29,21 +29,20 @@ final class SpectreBridge: NSObject, WKScriptMessageHandler {
           function post(payload) {
             try { handlers.postMessage(payload); } catch (_) {}
           }
-          function applyInsets(top, left, fs) {
+          function applyInsets(top, fs, zoom) {
             try {
               var root = document.documentElement;
               if (!root || !root.style) return;
               root.classList.add('mac-app');
               root.classList.toggle('mac-fullscreen', !!fs);
               root.style.setProperty('--mac-inset-top', (top || 0) + 'px');
-              root.style.setProperty('--mac-inset-left', (left || 0) + 'px');
+              root.style.setProperty('--mac-zoom', zoom || 1);
             } catch (_) {}
           }
           window.spectreMac = {
             isApp: true,
             displayAsleep: false,
             insetTop: \(insetTop),
-            insetLeft: \(insetLeft),
             fullscreen: \(fullscreen ? "true" : "false"),
             setPlayback: function (state) {
               if (!state || typeof state !== 'object') return;
@@ -77,12 +76,12 @@ final class SpectreBridge: NSObject, WKScriptMessageHandler {
               this.displayAsleep = !!asleep;
               window.dispatchEvent(new CustomEvent('spectremac:sleep', { detail: { asleep: !!asleep } }));
             },
-            _applyState: function (top, left, fs) {
+            _applyState: function (top, fs, zoom) {
               var changed = this.fullscreen !== !!fs;
               this.insetTop = top;
-              this.insetLeft = left;
               this.fullscreen = !!fs;
-              applyInsets(top, left, fs);
+              applyInsets(top, fs, zoom);
+              window.dispatchEvent(new Event('resize'));
               if (changed) {
                 try {
                   window.dispatchEvent(new CustomEvent('spectremac:fullscreen', { detail: { fullscreen: !!fs } }));
@@ -91,10 +90,10 @@ final class SpectreBridge: NSObject, WKScriptMessageHandler {
             }
           };
           if (document.documentElement) {
-            applyInsets(\(insetTop), \(insetLeft), \(fullscreen ? "true" : "false"));
+            applyInsets(\(insetTop), \(fullscreen ? "true" : "false"), \(zoom));
           } else {
             document.addEventListener('DOMContentLoaded', function () {
-              applyInsets(window.spectreMac.insetTop, window.spectreMac.insetLeft, window.spectreMac.fullscreen);
+              applyInsets(window.spectreMac.insetTop, window.spectreMac.fullscreen, \(zoom));
             }, { once: true });
           }
         })();

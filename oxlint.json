@@ -1,0 +1,46 @@
+{
+  "env": {
+    "browser": true,
+    "es2022": true
+  },
+  "globals": {
+    "Hls": "readonly",
+    "webOSSystem": "readonly",
+    "createSpectrePlayer": "writable",
+    "createSpectreIntro": "writable",
+    "spectreLaunchIntro": "writable"
+  },
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    "no-undef": "error",
+    "no-underscore-dangle": "off",
+    "no-unused-vars": [
+      "warn",
+      {
+        "argsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/prefer-add-event-listener": "off"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.cjs"],
+      "env": {
+        "node": true,
+        "commonjs": true
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "web/tv/vendor/**",
+    "web/tv/vendor/",
+    "evidence/**",
+    "output/**"
+  ]
+}

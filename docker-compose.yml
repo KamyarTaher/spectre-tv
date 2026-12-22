@@ -11,6 +11,10 @@ services:
     ports:
       - "127.0.0.1:8092:8092"
     environment:
+      SPECTRE_LANGUAGE: ${SPECTRE_LANGUAGE:-en-US}
+      SPECTRE_TMDB: ${SPECTRE_TMDB:-1}
+      SPECTRE_INTRODB: ${SPECTRE_INTRODB:-1}
+      SPECTRE_TRAILERS: ${SPECTRE_TRAILERS:-1}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       SPECTRE_SCAN_INTERVAL: ${SPECTRE_SCAN_INTERVAL:-300}
       # Only these names are answered, which keeps other web pages out (DNS rebinding). Add your proxy's name.
