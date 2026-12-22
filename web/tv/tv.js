@@ -91,9 +91,15 @@ function artwork(item, featured = false) {
   image.alt = '';
   image.loading = featured ? 'eager' : 'lazy';
   image.decoding = 'async';
+  // The server makes two frames at a time. A large library asks for more: come back rather than leave a hole.
+  let delay = 500;
   image.onerror = () => {
     if (image.getAttribute('src') !== local) image.src = local;
-    else image.remove();
+    else if (delay > 8000) image.remove();
+    else {
+      setTimeout(() => { if (image.isConnected) image.src = local; }, delay);
+      delay *= 2;
+    }
   };
   image.src = item.backdrop ? (featured ? item.backdrop : item.backdrop.replace('/w1280/', '/w780/')) : local;
   return image;

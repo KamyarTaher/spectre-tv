@@ -1,12 +1,14 @@
 """Local catalog and shared household preferences."""
 
+import hashlib
+import secrets
 import subprocess
 import threading
 
 from flask import Blueprint, Response, abort, current_app, request
 
 from . import tv_spotlights
-from .tv_stream_media import preview
+from .tv_stream_media import NoFrame, preview
 from .streamer import MAX_SESSIONS, json_body, position
 
 
@@ -68,14 +70,29 @@ def routes(settings, library):
     def frame(key):
         path = library.resolve(key)
         stat = path.stat()
-        if not frames.acquire(timeout=2.0):
-            abort(503)
+        identity = stat.st_ino, stat.st_mtime_ns, stat.st_size
+        # Kept on disk: without a TMDB key these are the pictures of the whole library.
+        # A changed file gets a new one, and an empty one says that it has no picture.
+        kept = settings.state / "frames" / (hashlib.sha256(repr((str(path), identity)).encode()).hexdigest()[:32] + ".jpg")
         try:
-            jpeg = preview(settings.ffmpeg, path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
-        except subprocess.TimeoutExpired:
-            abort(504)
-        finally:
-            frames.release()
+            jpeg = kept.read_bytes()
+        except FileNotFoundError:
+            if not frames.acquire(timeout=2.0):
+                abort(503)
+            try:
+                jpeg = preview(settings.ffmpeg, path, identity)
+            except NoFrame:
+                jpeg = b""
+            except subprocess.TimeoutExpired:
+                abort(504)
+            finally:
+                frames.release()
+            kept.parent.mkdir(exist_ok=True)
+            partial = kept.with_suffix("." + secrets.token_hex(4))
+            partial.write_bytes(jpeg)
+            partial.replace(kept)
+        if not jpeg:
+            abort(404)
         return Response(jpeg, mimetype="image/jpeg")
 
     @bp.post("/scan")

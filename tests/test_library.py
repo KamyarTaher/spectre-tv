@@ -168,6 +168,25 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(client.get(url).data, b"frame")
         self.assertEqual(slots.release.call_count, 2)
 
+    @patch("server.tv_routes.preview")
+    def test_a_frame_is_made_once_even_across_restarts(self, preview):
+        path = self.file("Movies/Fixture.mkv")
+        preview.side_effect = [b"frame", media.NoFrame(), b"other"]
+
+        def ask():
+            client = self.app().test_client()
+            response = client.get("/api/tv/frame/" + client.get("/api/tv/home").json["hero"]["play_id"])
+            return response.status_code, response.data[:5]
+
+        self.assertEqual([ask(), ask()], [(200, b"frame")] * 2)
+        self.assertEqual(preview.call_count, 1)
+        # Another file under the same name, without a picture: asked once, remembered too.
+        path.write_bytes(b"another file")
+        self.assertEqual([ask()[0], ask()[0]], [404, 404])
+        self.assertEqual(preview.call_count, 2)
+        path.write_bytes(b"and yet another one")
+        self.assertEqual(ask(), (200, b"other"))
+
     def test_empty_and_rescan(self):
         client = self.app().test_client()
         self.assertEqual(client.get("/api/health").json, {"ok": True})

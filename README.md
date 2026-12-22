@@ -81,7 +81,7 @@ Compose passes through `TMDB_API_KEY` and `SPECTRE_SCAN_INTERVAL` and uses `SPEC
 
 Compatible H.264 MP4 files play directly with HTTP byte ranges. Indexed H.264 Matroska files can be remuxed into HLS without re-encoding the video. The server reads Matroska cues, caches probe and cue metadata in SQLite (invalidated automatically when a file changes), pre-probes titles in the background when you open Details, builds a keyframe-aligned playlist and restarts FFmpeg at a distant cut on seek. Compatible HEVC clients can request fragmented MP4. Other files use H.264 transcoding up to 1080p. Seek time depends on the index, keyframe spacing, storage and decoder.
 
-Two limits to know before you start. **Subtitles are not supported yet**, neither embedded tracks nor `.srt` files beside a film. HDR video is converted without tone mapping, so it looks pale when it has to be transcoded.
+One limit to know before you start: **subtitles are not supported yet**, neither embedded tracks nor `.srt` files beside a film. HDR video that has to be transcoded is converted to ordinary colours when FFmpeg has the `zscale` filter (most Linux packages and the Docker image) or is version 8 or newer. An older build without it still plays the film, but pale.
 
 Software transcoding is the default. For Intel VAAPI on Linux, set `SPECTRE_VAAPI_DEVICE=/dev/dri/renderD128` and grant the service access to that device. In Compose, enable the commented device, render group and environment entries, then set `RENDER_GID=$(stat -c %g /dev/dri/renderD128)` in the environment. The image includes the Intel media driver on amd64. If hardware encoding fails, unset the device and restart.
 

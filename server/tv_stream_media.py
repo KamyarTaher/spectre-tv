@@ -440,6 +440,32 @@ def plan(path, info, position, prefer="auto", audio_index=None, hevc=False):
     return Plan("transcode", "ts", cuts, audio, position)
 
 
+@lru_cache(maxsize=4)
+def hdr_method(ffmpeg):
+    """How this FFmpeg turns HDR into ordinary colours: zscale with tone mapping, its own scaler from
+    version 8, or not at all."""
+    def options(name):
+        return subprocess.run([ffmpeg, "-hide_banner", "-h", f"filter={name}"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=10).stdout
+    if "npl" in options("zscale") and "desat" in options("tonemap"):
+        return "zscale"
+    return "scale" if "out_transfer" in options("scale") else ""
+
+
+def resize(settings, video, w, h):
+    """Without the conversion an HDR film comes out grey: its brightness curve and wider colours are read as ordinary ones."""
+    curve = video.get("color_transfer")
+    method = hdr_method(settings.ffmpeg) if curve in ("smpte2084", "arib-std-b67") else ""
+    if method == "zscale":
+        return (f"zscale=w={w}:h={h}:tin={curve}:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=100,format=gbrpf32le,"
+                "zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+    if method == "scale":
+        # Resized first: converting every pixel of a 4K picture is four times the work.
+        return (f"scale={w}:{h},scale=in_transfer={curve}:in_primaries=bt2020:in_color_matrix=bt2020nc:"
+                "out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709:out_range=tv:intent=relative_colorimetric")
+    return "" if settings.vaapi else f"scale={w}:{h}"
+
+
 def command(settings, path, folder, info, output, start):
     """Input seek skips the prefix. TS keeps a single presentation clock across restarts."""
     stamp = output.times[start]
@@ -476,11 +502,12 @@ def command(settings, path, folder, info, output, start):
         height = int(info.video.get("height") or 1080)
         ratio = min(1, 1920 / width, 1080 / height)
         w, h = max(2, int(width * ratio / 2) * 2), max(2, int(height * ratio / 2) * 2)
+        sized = resize(settings, info.video, w, h)
         if settings.vaapi:
-            args += ["-vf", f"format=nv12,hwupload,scale_vaapi=w={w}:h={h}:format=nv12",
+            args += ["-vf", f"{sized},format=nv12,hwupload" if sized else f"format=nv12,hwupload,scale_vaapi=w={w}:h={h}:format=nv12",
                      "-c:v", "h264_vaapi", "-b:v", "8M", "-maxrate", "10M", "-bufsize", "16M"]
         else:
-            args += ["-vf", f"scale={w}:{h},format=yuv420p", "-c:v", "libx264",
+            args += ["-vf", f"{sized},format=yuv420p", "-c:v", "libx264",
                      "-threads", "4", "-preset", "veryfast", "-crf", "21", "-sc_threshold", "0"]
         args += ["-bf", "0", "-force_key_frames", "expr:gte(t,n_forced*4)", "-output_ts_offset", str(stamp)]
 
@@ -502,6 +529,11 @@ def command(settings, path, folder, info, output, start):
                    "-segment_format_options", "avoid_negative_ts=disabled", "-segment_start_number", str(start),
                    *timing, "-segment_time_delta", "0.002", str(folder / "s%05d.ts")]
 
+
+class NoFrame(FileNotFoundError):
+    """FFmpeg found no picture to show in this file."""
+
+
 @lru_cache(maxsize=64)
 def preview(ffmpeg, path, identity):
     """A single small frame for offline cards. A changed file gets a new cache key."""
@@ -512,5 +544,5 @@ def preview(ffmpeg, path, identity):
          "-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
         stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
     if result.returncode or not result.stdout:
-        raise FileNotFoundError
+        raise NoFrame
     return result.stdout

@@ -194,6 +194,35 @@ class PlaybackTests(unittest.TestCase):
         self.assertGreater(len(self.asset(second, "s00006.ts")), 1000)
         self.assertEqual(self.stream.get(first["url"]).status_code, 404)
 
+    def test_hdr_comes_out_in_ordinary_colours(self):
+        method = media.hdr_method("ffmpeg")
+        if not method:
+            self.skipTest("this FFmpeg cannot convert HDR")
+        source, hdr = self.root / "colours.mkv", self.root / "hdr.mkv"
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=192x108:rate=24:duration=2", "-pix_fmt", "yuv420p",
+            "-color_trc", "bt709", "-color_primaries", "bt709", "-colorspace", "bt709", "-c:v", "libx264", "-crf", "5", source)
+        curve = ("zscale=tin=bt709:pin=bt709:min=bt709:t=smpte2084:p=bt2020:m=bt2020nc:npl=100" if method == "zscale" else
+                 "scale=in_transfer=bt709:in_primaries=bt709:in_color_matrix=bt709:out_transfer=smpte2084:out_primaries=bt2020:out_color_matrix=bt2020nc")
+        run("ffmpeg", "-v", "error", "-i", source, "-vf", curve + ",format=yuv420p10le", "-color_trc", "smpte2084",
+            "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-c:v", "libx264", "-crf", "5", hdr)
+
+        def colour(path):
+            chroma = frame(path)[192 * 108:192 * 108 * 3 // 2]
+            return sum(abs(c - 128) for c in chroma) / len(chroma)
+
+        def converted(info):
+            output = media.plan(hdr, info, 0, "transcode")
+            subprocess.run(media.command(self.cfg, hdr, self.root, info, output, 0), check=True, timeout=30)
+            return colour(self.root / "s00000.ts")
+
+        info = media.probe(hdr)
+        self.assertEqual(info.video["color_transfer"], "smpte2084")
+        original, now = colour(source), converted(info)
+        info.video["color_transfer"] = "bt709"      # Read as an ordinary film, as it was before.
+        grey = converted(info)
+        self.assertLess(grey, original / 2)
+        self.assertGreater(now, original * .6)
+
     def test_hevc_and_vaapi_planning(self):
         video = dict(codec_name="hevc", profile="Main 10", pix_fmt="yuv420p10le", extradata_size=60)
         self.assertTrue(media.apple_hevc(video))
