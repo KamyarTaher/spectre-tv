@@ -155,6 +155,16 @@ class SocketSource(Fixture):
         self.addCleanup(reader.close)
         self.assertEqual((reader.h, reader.file_index, reader.size), (self.magnet_hash, 2, 75))
 
+    def test_a_pack_is_claimed_by_the_number_of_its_first_video_too(self):
+        # libtorrent reads this Latin-1 name differently, so the name alone would not find the file.
+        names = [[b"readme.txt"], [b"Season 1", b"L'\xe9t\xe9 S01E01.mkv"], [b"Season 1", b"Show S01E02.mkv"]]
+        files = b"".join(b"d6:lengthi8e4:pathl" + b"".join(b"%d:%s" % (len(p), p) for p in path) + b"ee" for path in names)
+        info = b"d5:filesl" + files + b"e4:name4:Show12:piece lengthi16384e6:pieces40:" + bytes(40) + b"e"
+        self.file.write_bytes(b"d4:info" + info + b"e")
+        _, ids, request = self.source._descriptor(self.file)
+        self.assertEqual(ids, [hashlib.sha1(info).hexdigest()])
+        self.assertEqual((request["file_index"], request["file_name"]), (1, "Season 1/L'\ufffdt\ufffd S01E01.mkv"))
+
     def test_sparse_video_uses_the_open_reader_until_completion(self):
         self.movie.write_bytes(bytes(8))
         self.rows[self.infohash][0]["progress"] = 1.0  # A rounded progress value is not proof.
