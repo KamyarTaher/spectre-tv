@@ -44,6 +44,14 @@ def _video(name):
             and not re.search(r"(?i)(?:^|[ ._-])sample[ ._-]", path.name))
 
 
+def _number(info, name):
+    """The place of a file in the torrent. libtorrent changes some names, and then only the number finds it."""
+    for number, row in enumerate(info.get(b"files", ())):
+        if b"/".join(row.get(b"path.utf-8") or row[b"path"]).decode("utf-8", "replace") == name:
+            return number
+    return 0
+
+
 @dataclass(frozen=True)
 class _Video:
     descriptor: Path
@@ -122,7 +130,8 @@ class SpectreLTSource(Source):
             return info, self.client.magnet_ids(magnet), dict(magnet=magnet, metadata_timeout=1)
         meta = self.client.inspect(data)
         name = next((f["name"] for f in meta["files"] if _video(f["name"])), "")
-        return info, meta["ids"], dict(torrent_b64=base64.b64encode(data).decode("ascii"), file_name=name)
+        return info, meta["ids"], dict(torrent_b64=base64.b64encode(data).decode("ascii"), file_name=name,
+                                       file_index=_number(meta["info"], name))
 
     def _entries(self, path, info, infohash):
         result = self.rpc.call("torrent_files", hash=infohash)

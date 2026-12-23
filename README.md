@@ -102,6 +102,8 @@ With Docker, use the second Compose file as well.
 docker compose -f docker-compose.yml -f docker-compose.downloads.yml up --build
 ```
 
+The Docker version includes the [native scheduler](https://github.com/KamyarTaher/spectre-lt#native-scheduler-recommended) of spectre-lt, which brings the picture sooner at the start and after a jump. On Debian and Ubuntu you can build it yourself.
+
 Put your own `.torrent` files, or text files ending in `.magnet`, in the `torrents` folder. To try it, take one of Blender's open films.
 
 ```sh
