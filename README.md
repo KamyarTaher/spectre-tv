@@ -139,4 +139,4 @@ The server has no sign-in. Anyone who can reach it can watch the videos and chan
 
 The first version of this repository kept its history in `library.sqlite3`. This one starts a new history and leaves that file alone.
 
-For tests and development, see [Contributing](CONTRIBUTING.md). The screenshots show [Blender's open films](https://studio.blender.org/films/) © Blender Foundation, [CC BY](https://creativecommons.org/licenses/by/4.0/).
+For tests and development, see [Contributing](CONTRIBUTING.md). The screenshots show [Blender's open films](https://studio.blender.org/films/) © Blender Foundation, [CC BY](https://creativecommons.org/licenses/by/4.0/). One of them, *Agent 327: Operation Barbershop*, is under [CC BY-ND](https://creativecommons.org/licenses/by-nd/2.0/).
