@@ -1,0 +1,37 @@
+name: macOS
+
+# Apart from the rest, because GitHub often has no free Mac for a quarter of an hour, and then the job fails without having run.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - macos/**
+      - web/tv/brand-emblem.webp
+      - .github/workflows/macos.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-launcher:
+    runs-on: macos-26-intel  # The free Macs with an Apple chip are the ones that run out.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build a clean macOS bundle
+        run: |
+          bundle="macos/build/Spectre TV.app"
+          mkdir -p "$bundle"
+          touch "$bundle/stale"
+          bash macos/build.sh
+          test -x "$bundle/Contents/MacOS/SpectreTV"
+          test ! -e "$bundle/stale"
