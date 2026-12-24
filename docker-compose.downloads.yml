@@ -13,7 +13,7 @@ services:
       - downloads:/data:ro
       - downloads-socket:/run/spectre-lt
   downloads:
-    build: https://github.com/KamyarTaher/spectre-lt.git#v0.5.2
+    build: https://github.com/KamyarTaher/spectre-lt.git#v0.6.0
     init: true
     restart: unless-stopped
     security_opt:
