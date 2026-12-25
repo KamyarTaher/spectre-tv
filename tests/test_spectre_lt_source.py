@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socketserver
 import subprocess
 import tempfile
@@ -30,6 +31,13 @@ class SourceSettings(unittest.TestCase):
     def test_disabled_without_an_input_folder(self):
         with patch.dict(os.environ, SPECTRE_TORRENTS_DIR=""):
             self.assertIsNone(create_source())
+
+    def test_every_installation_brings_the_same_spectre_lt(self):
+        root = Path(__file__).parents[1]
+        named = {name: re.findall(r"spectre-lt(?:\.git#|/archive/refs/tags/)v(\d+\.\d+\.\d+)", (root / name).read_text())
+                 for name in ("Dockerfile", "docker-compose.downloads.yml", "requirements-downloads.txt")}
+        self.assertEqual([len(versions) for versions in named.values()], [1, 1, 1], named)
+        self.assertEqual(len(set(map(tuple, named.values()))), 1, named)
 
 
 class Fixture(unittest.TestCase):

@@ -664,6 +664,11 @@ test('on the TV a title of the disk is held once the focus stays on it, and let 
   assert.equal(s.dwell().length, 2);
 });
 
+test('the notice under the buttons takes the space that is always there, so nothing below it moves', () => {
+  assert.match(tv('index.html'), /id="detail-more-panel"[^\n]*\n\s*<p class="library-notice"[^\n]*\n\s*<\/div>/, 'placed from the row of buttons');
+  assert.match(tv('tv.css'), /\.library-notice \{\s*position: absolute;[^}]*top: 100%;/);
+});
+
 test('the title page waits for its whole text instead of moving when it comes', async () => {
   let answer;
   const s = richSandbox({onFetch: path => path.includes('/detail/') ? new Promise(resolve => { answer = resolve; }) : {}});
