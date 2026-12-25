@@ -16,12 +16,12 @@
   "sha": "819c510fd0691671"
  },
  "/tv/player.css": {
-  "v": "57",
-  "sha": "ed7ba3e4f4ddd8ce"
+  "v": "59",
+  "sha": "d7f6f213a5e09b81"
  },
  "/tv/player.js": {
-  "v": "78",
-  "sha": "41ba9d7360e70a40"
+  "v": "80",
+  "sha": "8dff17f4a98cf5b0"
  },
  "/tv/spotlights/runtime.js": {
   "v": "63",
@@ -32,11 +32,11 @@
   "sha": "95a96620cce1aab9"
  },
  "/tv/tv.css": {
-  "v": "76",
-  "sha": "5a45b00d5fce791f"
+  "v": "79",
+  "sha": "010ace1f1591a133"
  },
  "/tv/tv.js": {
-  "v": "85",
-  "sha": "e02c3a06e74fad3a"
+  "v": "87",
+  "sha": "3bb9b7f5e74fa708"
  }
 }

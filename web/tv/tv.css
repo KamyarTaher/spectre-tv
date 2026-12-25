@@ -408,9 +408,11 @@ body.booting #app, #launch.projecting + #app {
 /* A card knows a shorter text than the page. Rather than move everything when the rest comes, wait for it:
    a page that takes longer than half a second shows the short one meanwhile. */
 .pending :is(.detail-tagline,.detail-meta,.detail-overview,.detail-credits-line,.detail-actions-wrap) { animation: late 160ms linear .45s both; }
+/* It comes after the page, in the space that is always there under the buttons: nothing below moves. */
 .library-notice {
-  color: #d7dae3; background: #1c1f28eb; border-left: .2rem solid #7d8496;
-  margin: 1.2rem 0 0; padding: .8rem 1rem; max-width: 52rem; font-weight: 600;
+  position: absolute; left: 0; right: 0; top: 100%; margin: .65rem 0 0; padding-left: .8rem;
+  color: #d7dae3; border-left: .2rem solid #7d8496; font-weight: 600; line-height: 1.35; text-shadow: 0 2px .45rem #000;
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
 }
 .detail-actions .unavailable {
   background: #1f222b; color: #9ba1af; box-shadow: inset 0 0 0 1px #ffffff1f; cursor: default;
@@ -806,6 +808,12 @@ html:is(.is-desktop,.is-touch) .pointer #trailer-toggle { background: white; col
 .mask-tag.ready { color: var(--green); }
 .cfg-msg { font-size: .99rem; font-weight: 600; margin-top: .76rem; overflow-wrap: anywhere; }
 .cfg-msg:empty { display: none; }
+.torrent-contents { max-height: 14rem; overflow-y: auto; margin-top: .5rem; }
+.settings-card .torrent-contents p { color: var(--soft); margin-bottom: .2rem; }
+.torrent-contents button { margin: .1rem 0 .5rem; }
+.torrent-row { display: flex; align-items: center; justify-content: space-between; gap: .85rem; margin-top: .65rem; }
+.torrent-row p { min-width: 0; margin: 0; color: var(--muted); }
+.torrent-row button, .torrent-contents button { flex: none; min-height: 2.55rem; font-size: 1rem; padding: .5rem 1rem; }
 .cfg-msg.ok { color: var(--green); }
 .cfg-msg.err { color: #ff97a5; }
 .toggle-row {
@@ -1087,6 +1095,8 @@ html.is-mobile {
   & #search-suggest-titles-wrap { display: none; }
   & .detail-more-panel { width: 100%; }
   & .detail-more-panel .btn-compact { width: 100%; white-space: normal; }
+  & .library-notice { margin-top: .5rem; font-size: .82rem; -webkit-line-clamp: 2; }
+  & .detail-lower-grid { margin-top: 3.5rem; }
   & .detail-lower-grid .similar-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .68rem; }
   & .detail-lower-grid .cast-row { grid-template-columns: 1fr; }
   & .detail-section h2, & .view-title { font-size: 1.5rem; }

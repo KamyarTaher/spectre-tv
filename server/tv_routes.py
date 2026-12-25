@@ -1,4 +1,5 @@
 """Flask blueprint for Spectre TV (/api/tv/*)."""
+import base64
 import json
 import hashlib
 import secrets
@@ -10,6 +11,7 @@ from flask import Blueprint, Response, abort, current_app, jsonify, request
 
 from . import core, tv_catalog, tv_db, tv_library
 from .config import REGION
+from .sources.base import Refused
 
 tv_bp = Blueprint('spectre_tv', __name__, url_prefix='/api/tv')
 _frames = threading.BoundedSemaphore(2)
@@ -144,6 +146,7 @@ def tv_detail(media_type, tmdb_id):
     if media_type not in ('movie', 'tv'):
         return jsonify(ok=False, error='Invalid media type'), 400
     try:
+        tmdb_id = tv_library.current_id(media_type, tmdb_id)
         data = tv_catalog.get_details(media_type, tmdb_id)
         try:
             event = tv_catalog.detail_spotlight(media_type, tmdb_id, item=data)
@@ -301,6 +304,58 @@ def tv_scan():
     count = tv_library.scan(lookup=False)
     tv_library.changed.set()
     return jsonify(ok=True, files=count, library_count=tv_library.count_titles())
+
+
+def _torrent_source():
+    return core.torrents() or abort(404)
+
+
+def _added(source):
+    """What came from Settings, with its titles in the library."""
+    known = tv_library.titles(source)
+    added = [dict(id=row['id'], name=row['name'], problem=row['problem'],
+                  titles=[known[key] for key in sorted(row['keys']) if key in known]) for row in source.added()]
+    return dict(added=added, downloader=source.downloader)    # In this order: the list may wait for a scan that finds nobody.
+
+
+@tv_bp.get('/torrents')
+def tv_torrents():
+    source = _torrent_source()
+    return jsonify(ok=True, **_added(source))
+
+
+@tv_bp.post('/torrents')
+def tv_torrents_give():
+    """Look into a magnet link or a .torrent file (Base64), and keep it when asked to."""
+    source = _torrent_source()
+    body = request.get_json(silent=True) or {}
+    magnet, encoded = body.get('magnet') or '', body.get('torrent') or ''
+    if not isinstance(magnet, str) or not isinstance(encoded, str) or bool(magnet := magnet.strip()) == bool(encoded):
+        abort(400)
+    try:
+        try:
+            given = dict(magnet=magnet) if magnet else dict(torrent=base64.b64decode(encoded, validate=True))
+        except ValueError:
+            given = dict(torrent=b'')
+        if body.get('add') is not True:
+            found = source.check(**given)
+            titles = found['titles'] and [dict(media_type=entry.media_type, title=entry.title, year=entry.year,
+                                               season=entry.season, episode=entry.episode) for entry in found['titles']]
+            return jsonify(ok=True, name=found['name'], size=found['size'], here=found['here'], titles=titles)
+        ident = source.add(**given)
+    except Refused as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    tv_library.scan(lookup=False, only_transfers=True)
+    tv_library.changed.set()
+    return jsonify(ok=True, id=ident, **_added(source))
+
+
+@tv_bp.post('/torrents/<ident>/remove')
+def tv_torrents_remove(ident):
+    try:
+        return jsonify(ok=True, removed=_torrent_source().forget(ident))
+    except Refused as exc:
+        return jsonify(ok=False, error=str(exc)), 400
 
 
 @tv_bp.get('/frame/<key>')

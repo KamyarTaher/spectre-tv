@@ -4,6 +4,7 @@ import datetime
 import json
 import logging
 import re
+import sqlite3
 import stat
 import threading
 import time
@@ -18,6 +19,7 @@ LOCAL_ID = 1 << 48
 _SCAN_LOCK = threading.Lock()
 changed = threading.Event()
 _entries = {}
+_aliases = {}    # The number a title had before TMDB knew it. A page that is open still asks for it.
 TICKS = 10_000_000
 GLANCE_SECONDS = 120
 INDEX_CACHE_TTL = 2.0
@@ -93,7 +95,7 @@ def _sources(only_transfers):
 
 def scan(lookup=True, stop=None, *, only_transfers=False):
     """Resolve matches outside the transaction. Replace the whole index in one commit."""
-    global _entries
+    global _entries, _aliases
     with _SCAN_LOCK:
         entries, matches, rows, aliases = {}, {}, [], {}
         with tv_db.tv_db() as c:
@@ -144,7 +146,7 @@ def scan(lookup=True, stop=None, *, only_transfers=False):
                         c.execute('UPDATE OR IGNORE series_media_prefs SET tmdb_id=? WHERE tmdb_id=?', (new, old))
                 c.execute('DELETE FROM tv_library')
                 c.executemany('INSERT INTO tv_library VALUES (?,?,?,?,?,?,?,?,?,?)', rows)
-        _entries = entries
+        _entries, _aliases = entries, aliases
         if different:
             from . import tv_catalog
             tv_catalog.invalidate_home_cache()
@@ -173,19 +175,30 @@ def refresh(stop):
                 if matched and not stop.is_set():
                     scan(lookup=False, stop=stop)
             tv_db.prune_expired_cache()
-        except (OSError, ValueError):
+        except (OSError, ValueError, sqlite3.Error):
             logging.getLogger(__name__).warning('Could not refresh the local library')
         if not changed.wait(core.settings.scan_interval or None) and not stop.is_set():
             try:
                 scan(lookup=False, stop=stop)
-            except (OSError, ValueError):
+            except (OSError, ValueError, sqlite3.Error):
                 logging.getLogger(__name__).warning('Could not rescan the local library')
 
 
 def refresh_transfers(stop):
+    failed = False
     while not stop.wait(3):
-        scan(lookup=False, stop=stop, only_transfers=True)
-        core.pace()
+        try:
+            scan(lookup=False, stop=stop, only_transfers=True)
+            core.pace()
+            failed = False
+        except (OSError, ValueError, sqlite3.Error) as exc:    # A full disk must not stop the server.
+            if not failed:
+                logging.getLogger(__name__).warning('Could not update what is downloading (%s)', exc)
+            failed = True
+
+
+def current_id(media_type, tmdb_id):
+    return _aliases.get((media_type, tmdb_id), tmdb_id)
 
 
 def resolve(key):
@@ -215,6 +228,13 @@ def downloads():
                                progress=round(100 * entry.progress, 1), speed=entry.speed, size=identity[2],
                                eta=int(left / entry.speed) if entry.speed else 0))
     return active
+
+
+def titles(adapter):
+    """What a source has in the library, by its own keys."""
+    return {entry.key: dict(media_type=entry.media_type, id=tid, title=entry.title, year=entry.year, season=entry.season,
+                            episode=entry.episode, progress=entry.progress)
+            for source, entry, _, tid in _entries.values() if source is adapter}
 
 
 def _files(key):

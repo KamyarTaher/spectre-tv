@@ -46,6 +46,10 @@ class PieceFile(Protocol):
     def close(self) -> None: ...
 
 
+class Refused(ValueError):
+    """Somebody gave a source something it cannot use. The message is for them."""
+
+
 class Source(ABC):
     """Implement scan and resolve. Scans can overlap playback, so avoid mutable cursors.
 
@@ -53,6 +57,7 @@ class Source(ABC):
     """
 
     live = False  # Whether titles come and grow by themselves. Such a source is scanned every few seconds.
+    takes_torrents = False  # Whether Settings can add one. The source then has check, add, added and forget, as in spectre_lt.py.
 
     @abstractmethod
     def scan(self) -> Iterable[Entry]:

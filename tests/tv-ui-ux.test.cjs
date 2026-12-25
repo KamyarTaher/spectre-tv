@@ -142,7 +142,7 @@ test('the browse window mounts at most four shelves and preserves horizontal pos
   }
 });
 
-test('My Spectre keeps its own shelves and Settings contains the four configuration cards', () => {
+test('My Spectre keeps its own shelves and Settings contains its configuration cards', () => {
   const html = tv('index.html');
   const mylistBlock = html.split('id="view-mylist"')[1].split('id="view-settings"')[0];
   const settingsBlock = html.split('id="view-settings"')[1].split('</main>')[0];
@@ -150,7 +150,8 @@ test('My Spectre keeps its own shelves and Settings contains the four configurat
   assert.ok(mylistBlock.includes('id="mylist-rows"'));
   assert.doesNotMatch(mylistBlock, /settings-card|view-title/);
   assert.deepEqual([...settingsBlock.matchAll(/<h2>(.*?)<\/h2>/g)].map(m => m[1]),
-    ['Playback', 'Languages', 'TMDB · Catalog', 'Library folders']);
+    ['Playback', 'Languages', 'TMDB · Catalog', 'Library folders', 'Add a torrent']);
+  assert.match(settingsBlock, /id="torrent-card" class="settings-card" hidden/);   // Only a module that takes torrents shows it.
 });
 
 test('v53 centers the floating browse bar and uses a single safe edge for Mac navigation, shelves and player', () => {
@@ -381,7 +382,7 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
     addEventListener() {}
   }
   const sandbox = {
-    document, Element, URLSearchParams, Blob, Image: FakeImage, loadRuntime, performance: {now}, location: {protocol: 'http:'},
+    document, Element, HTMLElement: Element, URLSearchParams, Blob, Image: FakeImage, loadRuntime, performance: {now}, location: {protocol: 'http:', origin: 'http://192.168.1.20:8092'},
     ...(abort ? {AbortController} : {}),
     ...(clock ? {Date: class extends Date { static now() { return clock(); } }} : {}),
     MutationObserver: class {
@@ -547,6 +548,191 @@ test('changing a language saves just that preference and keeps the other setting
   assert.equal(query('cfg-audio-pref').dataset.mode, '');
 });
 
+test('Settings looks into a link, adds it, tells when it is in the library and lets a silent one go', async () => {
+  const link = 'magnet:?xt=urn:btih:' + 'a'.repeat(40);
+  const title = {media_type: 'movie', id: 9, title: 'Sintel', year: 2010, season: 0, episode: 0, progress: 0};
+  let added = [], downloader = 'running', failure;
+  const s = richSandbox({onFetch: async (path, options, body) => {
+    if (path === '/api/tv/config') return {config: {torrents: true, prefs: {}}};
+    if (path.endsWith('/remove')) { added = []; return {ok: true, removed: true}; }
+    assert.equal(path, '/api/tv/torrents');
+    if (failure) return {ok: false, error: failure};
+    if (!body) return {ok: true, downloader, added};
+    if (!body.add) return {ok: true, name: 'Sintel', titles: null, size: 0, here: false};
+    added = [{id: 'a1', name: 'Sintel', problem: '', titles: []}];
+    return {ok: true, id: 'a1', downloader, added};
+  }});
+  const query = id => s.document.querySelector('#' + id), message = () => query('cfg-torrent-msg').textContent;
+  const press = async (el = query('btn-torrent')) => { el.click(); await flush(); await flush(); };
+  s.ui.state.tab = 'settings';
+  s.ui.initSettingsHandlers();
+  await s.ui.loadSettingsView();
+  await flush();
+  assert.equal(query('torrent-card').hidden, false);
+  assert.equal(query('torrent-elsewhere').hidden, true);
+  await press();
+  assert.match(message(), /Paste a link/);
+  query('cfg-torrent').value = ' ' + link + ' ';
+  failure = 'This is not a magnet link.';
+  await press();
+  assert.equal(message(), failure);
+  assert.equal(query('btn-torrent').textContent, 'Look inside');
+  failure = '';
+  await press();
+  assert.deepEqual(s.requests.at(-1).body, {magnet: link});
+  assert.equal(query('btn-torrent').textContent, 'Add to the library');
+  query('cfg-torrent').oninput();
+  assert.equal(query('btn-torrent').textContent, 'Look inside', 'another link is looked into first');
+  await press();
+  await press();
+  assert.deepEqual(s.requests.at(-1).body, {magnet: link, add: true});
+  assert.equal(query('cfg-torrent').value, '');
+  const row = query('torrent-waiting').children[0];
+  assert.match(row.innerHTML, /Sintel.*Nobody has answered yet/);
+  await press(row.children.at(-1));
+  assert.equal(s.requests.at(-2).path, '/api/tv/torrents/a1/remove');
+  assert.equal(query('torrent-waiting').children.length, 0);
+
+  query('cfg-torrent').value = link;
+  await press();
+  await press();
+  added = [{id: 'a1', name: '', problem: '', titles: [title]}];
+  Array.from(s.timers.keys()).find(t => t.delay === 3000).fn();
+  await flush();
+  assert.match(message(), /In your library/);
+  assert.match(query('torrent-contents').innerHTML, /Sintel \(2010\)/);
+  assert.equal(query('torrent-contents').children[0].innerHTML, 'Open');
+});
+
+function torrentPage(answer) {
+  const s = richSandbox({onFetch: async (path, options, body) =>
+    path === '/api/tv/config' ? {config: {torrents: true, prefs: {}}} : answer(path, body)});
+  const query = id => s.document.querySelector('#' + id);
+  s.ui.state.tab = 'settings';
+  s.ui.initSettingsHandlers();
+  const poll = () => Array.from(s.timers.keys()).find(t => t.delay === 3000);
+  return {s, query, poll, press: async () => { query('btn-torrent').click(); await flush(); await flush(); },
+    later: async () => { const timer = poll(); s.timers.delete(timer); timer.fn(); await flush(); await flush(); }};
+}
+
+test('Settings asks again while the downloader starts, with nothing added too', async () => {
+  let downloader = 'starting';
+  const {s, query, press, later, poll} = torrentPage((path, body) =>
+    body ? {ok: true, name: 'A', titles: [], size: 2e6, here: false} : {ok: true, downloader, added: []});
+  await s.ui.loadSettingsView();
+  await flush();
+  assert.match(query('cfg-torrent-msg').textContent, /is starting/);
+  downloader = 'running';
+  await later();
+  assert.equal(query('cfg-torrent-msg').textContent, '');
+  assert.equal(poll(), undefined);
+  downloader = 'starting';
+  await s.ui.loadSettingsView();
+  await flush();
+  query('cfg-torrent').value = 'one';
+  await press();
+  downloader = 'running';
+  await later();
+  assert.equal(query('cfg-torrent-msg').textContent, '2 MB', 'what was looked into stays');
+});
+
+test('a film that arrives leaves the torrent that is looked into alone, and its films stand in order below Open', async () => {
+  const film = n => ({media_type: 'movie', id: n, title: 'Part ' + n, year: 2010, season: 0, episode: 0});
+  let added = [];
+  const {s, query, press, later} = torrentPage((path, body) => {
+    if (!body) return {ok: true, downloader: 'running', added};
+    if (!body.add) return {ok: true, name: body.magnet, titles: null, size: 0, here: false};
+    added = [{id: body.magnet, name: body.magnet, problem: '', titles: []}];
+    return {ok: true, id: body.magnet, downloader: 'running', added};
+  });
+  await s.ui.loadSettingsView();
+  query('cfg-torrent').value = 'one';
+  await press();
+  await press();
+  query('cfg-torrent').value = 'two';
+  await press();
+  const pack = [film(1), film(10), film(2)];
+  added = [{id: 'one', name: '', problem: '', titles: pack}, {id: 'x', name: 'waits', problem: '', titles: []}];
+  await later();
+  assert.match(query('torrent-contents').innerHTML, /two/);
+  assert.equal(query('btn-torrent').textContent, 'Add to the library');
+  await press();
+  added = [{id: 'two', name: '', problem: '', titles: pack}];
+  const contents = query('torrent-contents'), insert = contents.insertBefore;
+  let below;
+  contents.firstChild = 'the first name';
+  contents.insertBefore = (child, ref) => { below = ref; return insert(child, ref); };
+  await later();
+  assert.equal(below, 'the first name');
+  assert.match(query('torrent-contents').innerHTML, /Part 1 .*Part 2 .*Part 10 /);
+  assert.equal(query('torrent-contents').children[0].innerHTML, 'Open');
+});
+
+test('whoever leaves Settings while a film is added finds it in the catalog', async () => {
+  let answer, homes = 0;
+  const {s, query, press} = torrentPage((path, body) => {
+    if (path.startsWith('/api/tv/home')) { homes++; return {rows: []}; }
+    if (body?.add) return new Promise(resolve => { answer = resolve; });
+    return body ? {ok: true, name: 'A', titles: null, size: 0, here: false} : {ok: true, downloader: 'running', added: []};
+  });
+  await s.ui.loadSettingsView();
+  query('cfg-torrent').value = 'one';
+  await press();
+  await press();
+  s.ui.switchTab('movies');
+  await flush();
+  s.ui.switchTab('settings');
+  s.ui.switchTab('movies');
+  await flush();
+  const before = homes;
+  s.ui.switchTab('series');
+  answer({ok: true, id: 'one', downloader: 'running', added: []});
+  await flush();
+  await flush();
+  s.ui.switchTab('movies');
+  await flush();
+  assert.ok(homes > before + 1, 'the page from before the film is not shown again');
+});
+
+test('Enter in the link field looks inside, and a file that is too large is called so', async () => {
+  const {s, query} = torrentPage(() => ({ok: true, downloader: 'running', added: []}));
+  await s.ui.loadSettingsView();
+  s.ui.bindKeys();
+  const link = query('cfg-torrent');
+  link.matches = () => true;
+  link.blur = () => { s.document.activeElement = null; };
+  link.value = 'magnet:x';
+  query('app').appendChild(link);
+  s.ui.state.focusedEl = s.document.activeElement = link;
+  const looks = () => s.requests.filter(r => r.path === '/api/tv/torrents' && r.body).length;
+  const enter = async () => { s.events.keydown({key: 'Enter', keyCode: 13, preventDefault() {}}); await flush(); await flush(); };
+  await enter();
+  assert.deepEqual(s.requests.filter(r => r.body).map(r => r.body), [{magnet: 'magnet:x'}]);
+  s.document.activeElement = link;
+  await enter();
+  assert.equal(looks(), 1, 'Enter never adds what was only looked into');
+  const file = query('cfg-torrent-file');
+  file.files = [{size: 4194305}];
+  file.onchange();
+  await flush();
+  assert.match(query('cfg-torrent-msg').textContent, /too large/);
+  assert.equal(looks(), 1);
+});
+
+test('the television names the address to open instead of asking for a link', async () => {
+  const s = richSandbox({webos: true, onFetch: async path => {
+    assert.equal(path, '/api/tv/config');
+    return {config: {torrents: true, prefs: {}}};
+  }});
+  s.ui.state.tab = 'settings';
+  s.ui.initSettingsHandlers();
+  await s.ui.loadSettingsView();
+  await flush();
+  assert.equal(s.document.querySelector('#torrent-form').hidden, true);
+  assert.equal(s.document.querySelector('#torrent-elsewhere').hidden, false);
+  assert.equal(s.document.querySelector('#torrent-elsewhere strong').textContent, 'http://192.168.1.20:8092');
+});
+
 test('Detail shows reactions directly on primary bar and tucks secondary actions into #detail-more-panel', () => {
   const html = tv('index.html');
   assert.ok(html.includes('id="detail-more-panel"'));
@@ -662,6 +848,11 @@ test('on the TV a title of the disk is held once the focus stays on it, and let 
   assert.deepEqual(s.dwell().at(-1), {title: 'Series', season: 1, episode: 1, local: true});
   s.ui.setFocus(rows[2], false);
   assert.equal(s.dwell().length, 2);
+});
+
+test('the notice under the buttons takes the space that is always there, so nothing below it moves', () => {
+  assert.match(tv('index.html'), /id="detail-more-panel"[^\n]*\n\s*<p class="library-notice"[^\n]*\n\s*<\/div>/, 'placed from the row of buttons');
+  assert.match(tv('tv.css'), /\.library-notice \{\s*position: absolute;[^}]*top: 100%;/);
 });
 
 test('the title page waits for its whole text instead of moving when it comes', async () => {

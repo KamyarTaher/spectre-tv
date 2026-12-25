@@ -234,6 +234,10 @@ class LibraryTests(unittest.TestCase):
         client = self.app().test_client()
         for headers in ({"Origin": "https://other.example"}, {"Sec-Fetch-Site": "cross-site"}):
             self.assertEqual(client.post("/api/tv/scan", json={}, headers=headers).status_code, 403)
+        self.assertEqual(client.post("/api/tv/scan", json={}, headers={"Origin": "null"}).status_code, 403)
+        # Without a referrer of its own WebKit calls our page "null" too, and the end of a playback is refused.
+        with client.get("/tv/") as page:
+            self.assertEqual(page.headers["Referrer-Policy"], "same-origin")
         self.assertEqual(client.post("/api/tv/config", json=["invalid"]).status_code, 400)
         self.assertEqual(client.post("/api/tv/config", json={"key": "a" * 17000}).status_code, 413)
 

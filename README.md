@@ -44,7 +44,7 @@ media/
 
 The scanner recognizes MP4, M4V, MKV, WebM, MOV, AVI, TS and M2TS. Use `S01E02`, `1x02` or a numbered episode in a season folder. A year helps distinguish remakes. To choose an exact TMDB match, add a tag such as `{tmdb-12345}` to the movie name or show folder. Hidden files, symbolic links, empty files, samples and common extras are skipped.
 
-Keep SRT, WebVTT, ASS or SSA subtitles next to the film or episode. Use the same base name, optionally followed by a language code and `.forced` or `.sdh`. A plain `Film.srt` works too. Spectre reads UTF-8, UTF-16 with a byte order mark and older Windows-1252 files. Text is converted to WebVTT. Image subtitles and advanced ASS styling are unsupported.
+Keep SRT, WebVTT, ASS or SSA subtitles next to the film or episode. Use the same base name, optionally followed by a language code and `.forced` or `.sdh`. A plain `Film.srt` works too. Spectre reads UTF-8, UTF-16 with a byte order mark and older Windows-1252 files. Text is converted to WebVTT. Subtitles stored inside the film as pictures (Blu-ray, DVD, broadcast) are shown as they are, without touching the video. Advanced ASS styling, and picture subtitles in a file of their own, are unsupported.
 
 ## Docker Compose
 
@@ -104,7 +104,9 @@ docker compose -f docker-compose.yml -f docker-compose.downloads.yml up --build
 
 The Docker version includes the [native scheduler](https://github.com/KamyarTaher/spectre-lt#native-scheduler-recommended) of spectre-lt, which brings the picture sooner at the start and after a jump. On Debian and Ubuntu you can build it yourself.
 
-Put your own `.torrent` files, or text files ending in `.magnet`, in the `torrents` folder. To try it, take one of Blender's open films.
+Open Settings on a phone or a computer, then paste a magnet link or choose a `.torrent` file. You see which films and episodes it holds before you add it. On an LG TV, Settings names the address to open.
+
+You can also put `.torrent` files, or text files ending in `.magnet`, in the `torrents` folder. To try it, take one of Blender's open films.
 
 ```sh
 mkdir -p torrents
@@ -113,7 +115,7 @@ curl -o torrents/sintel.torrent https://webtorrent.io/torrents/sintel.torrent
 
 The title appears within seconds, plays while it arrives and stays in the library afterwards. The daemon shares what it downloads with other people. Spectre TV does not search for torrents.
 
-Spectre TV starts the daemon and stops it with the server. To run your own, set `SPECTRE_LT_SOCK` to its socket and `SPECTRE_LT_DATA_DIR` to its folder. Finished videos are in `~/.local/share/spectre-lt/downloads` unless you choose another place. Without the daemon its titles are missing and your folders keep working.
+Spectre TV starts the daemon and stops it with the server. To run your own, set `SPECTRE_LT_SOCK` to its socket and `SPECTRE_LT_DATA_DIR` to its folder. Finished videos are in `~/.local/share/spectre-lt/downloads` unless you choose another place. Without the daemon its titles are missing and your folders keep working. What you add in Settings is kept in `torrents` under the state directory.
 
 ## Write your own module
 
@@ -135,7 +137,7 @@ Spectre serves compatible files directly with byte ranges. Otherwise it remuxes 
 
 The player supports two simultaneous viewing sessions. A title page can quietly prepare a local video before you press Play. Seeking previews appear after the server builds the thumbnail sheet. For a growing file, large jumps can take time while the required pieces arrive.
 
-The server has no sign-in. Anyone who can reach it can watch the videos and change the shared settings and history. Keep it on loopback or restrict access to trusted devices through an authenticated proxy. See [Security](SECURITY.md) before connecting a TV on another device. The [webOS](webos/) and [Mac](macos/) launchers open the same TV page.
+The server has no sign-in. Anyone who can reach it can watch the videos, change the shared settings and history, and add torrents when spectre-lt is on. Keep it on loopback or restrict access to trusted devices through an authenticated proxy. See [Security](SECURITY.md) before connecting a TV on another device. The [webOS](webos/) and [Mac](macos/) launchers open the same TV page.
 
 The first version of this repository kept its history in `library.sqlite3`. This one starts a new history and leaves that file alone.
 

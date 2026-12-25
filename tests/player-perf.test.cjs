@@ -996,6 +996,32 @@ test('stalled subtitle body is aborted after 10s, and a late response cannot ove
   assert.equal(f.pending(10000).length, 0);
 });
 
+test('a paused jump that loads a new source asks for its line once the first picture is there', async () => {
+  const f = fixture({progressive: false});
+  Object.assign(f.play, {sub_url: '/subs/', sub_sel: 1});
+  f.network.fetch = () => ({ok: true, text: () => 'WEBVTT\n\n00:10:04.000 --> 00:10:09.000\nHere'});
+  await f.start();
+  await flush();
+  f.video.pause();
+  f.replies.select = () => ({sid: 's', phase: 'ready', extent_t: 1800, play: {...f.play, start: 605, t0: 600}});
+  f.at(595);
+  f.key(39);
+  await f.fire(600);
+  await flush();
+  assert.equal(f.requests.at(-1).action, 'select');
+  const before = f.downloads.length;
+  f.video.readyState = 1;
+  f.video.loadedmetadata();
+  f.runTick();
+  assert.equal(f.downloads.length, before, 'the picture comes first');
+  f.video.readyState = 2;
+  f.runTick();
+  await flush();
+  assert.equal(f.video.paused, true);
+  assert.equal(f.downloads.at(-1).url, '/subs/1.vtt?after=545&pos=605');
+  assert.equal(f.element('p-subs').textContent, 'Here');
+});
+
 test('webOS closes on hide, handheld and desktop sessions retain playback and check for a reaped session on return', async () => {
   for (const desktop of [true, false]) {
     const f = fixture({desktop});

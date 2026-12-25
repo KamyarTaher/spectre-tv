@@ -8,7 +8,7 @@ window.createSpectrePlayer = function (ui) {
     elTracks = $('p-tracks'), elNext = $('p-next'), elToggle = $('p-toggle'), elControls = $('p-controls'),
     elBadges = $('p-badges'), elEnds = $('p-ends'), elClock = $('p-clock'), elToast = $('p-toast'), elBusy = $('p-busy'),
     elPos = $('p-pos'), elRemaining = $('p-remaining'), elDuration = $('p-duration'),
-    elBuffered = $('p-buffered'), elPlayed = $('p-played'), elHead = $('p-head'), elSubs = $('p-subs'),
+    elBuffered = $('p-buffered'), elPlayed = $('p-played'), elHead = $('p-head'), elSubs = $('p-subs'), elPics = /** @type {HTMLCanvasElement} */ ($('p-pics')),
     elSkip = $('p-skip'), elCountdown = $('p-countdown'), elPlayNext = $('p-play-next'), elStay = $('p-stay'),
     elUp = $('p-up'), elNextTitle = $('p-next-title'), elReady = $('p-ready'), elBubble = $('p-bubble'), elShot = $('p-shot'),
     elError = $('p-error'), elRetry = $('p-retry'), elStats = $('p-stats'),
@@ -198,7 +198,7 @@ window.createSpectrePlayer = function (ui) {
   }
   function syncPresentation() {
     const native = nativeFullscreen || inPip;
-    elSubs.hidden = native;
+    elSubs.hidden = elPics.hidden = native;
     if (pipBtn) pipBtn.setAttribute('aria-pressed', String(inPip));
     if (ownedTrack) ownedTrack.mode = native && session?.sub >= 0 ? 'showing' : 'disabled';
   }
@@ -233,6 +233,7 @@ window.createSpectrePlayer = function (ui) {
         try { ownedTrack.removeCue(nativeCues.pop()); } catch (_) {}
       }
       for (const cue of s.cues) {
+        if (cue.image) continue;        // The system's own player only takes text.
         const start = Math.max(0, cue.start + s.subOffset - s.play.t0);
         const end = Math.max(0, cue.end + s.subOffset - s.play.t0);
         if (!(end > start)) continue;
@@ -621,15 +622,43 @@ window.createSpectrePlayer = function (ui) {
       const subPos = pos - (s.subOffset || 0);
       while (s.cues.length && s.cues[0].end < pos - 4) s.cues.shift();
       const lines = [];
+      let pictures = [];
       for (let i = 0; i < s.cues.length; i++) {
         const cue = s.cues[i];
         if (cue.start > subPos) break;
-        if (cue.end >= subPos && cue.value) lines.push(cue.value);
+        if (cue.end < subPos) continue;
+        // A new picture takes the place of the one before. Those of one start belong together.
+        if (cue.image) pictures = pictures.filter(p => p.start === cue.start).concat(cue);
+        else if (cue.value) lines.push(cue.value);
       }
       setText(elSubs, lines.join('\n'));
+      showPictures(pictures);
     }
   }
 
+  let picturesShown = '';
+  /** @param {SpectrePlayerSession['cues']} cues */
+  function showPictures(cues) {
+    const large = root.classList.contains('subs-large');
+    const key = cues.length ? cues[0].start + '/' + cues.length + '/' + large : '';
+    if (key === picturesShown || !cues.every(c => c.image.complete)) return;
+    picturesShown = key;
+    if (!cues.length) { elPics.width = elPics.height = 0; return; }
+    const [frameW, frameH] = cues[0].box.slice(4);
+    // A DVD frame is stored narrower or wider than it is shown: 4:3, or 16:9 for a wide film.
+    const shape = frameH > 576 || frameW < 700 ? frameW / frameH : video.videoWidth > 1.5 * video.videoHeight ? 16 / 9 : 4 / 3;
+    const height = elPics.height = Math.min(1080, frameH), width = elPics.width = Math.round(height * shape);
+    const paint = elPics.getContext('2d'), stretch = width / frameW, scale = height / frameH;
+    let low = false;
+    for (const {image, box: [x, y, w, h]} of cues) {
+      const wide = w * stretch, below = y + h / 2 > frameH / 2;
+      const zoom = large ? Math.max(1, Math.min(1.3, .96 * width / wide)) : 1;
+      const left = (x + w / 2) * stretch - wide * zoom / 2, tall = h * scale * zoom;
+      if (image.naturalWidth) paint.drawImage(image, Math.max(0, Math.min(width - wide * zoom, left)), below ? (y + h) * scale - tall : y * scale, wide * zoom, tall);
+      low = low || below;
+    }
+    elPics.classList.toggle('low', low);
+  }
   function hideMarkers() {
     elSkip.hidden = elCountdown.hidden = true;
     root.classList.remove('skip-on', 'countdown-on');
@@ -996,12 +1025,14 @@ window.createSpectrePlayer = function (ui) {
   function resetCues(s) {
     s.cues = [];
     s.subEmpty = s.subAfter = 0;
-    s.after = Math.max(-1, current(s) - 60);
+    // A page holds a dozen pictures: a minute of the past would fill the first one.
+    s.after = Math.max(-1, current(s) - (trackKind(s).picture ? 15 : 60));
     if (s.subRequest?.controller) s.subRequest.controller.abort();
     clearTimeout(s.subRequest?.timer);
     s.subRequest = null;
     mirrorCues(s);
     setText(elSubs, '');
+    showPictures([]);
   }
   async function attach(s, play, kept = false) {
     if (kept) s.videoDetached = true;       // Its source is already in place: nothing to unload.
@@ -1234,7 +1265,7 @@ window.createSpectrePlayer = function (ui) {
   }
   function trackKind(s) {
     const sub = s?.play?.subs?.find(t => t.i === s.sub);
-    return {forced: !!sub?.forced, sdh: !!(sub && (sub.sdh || /\b(?:sdh|sme|cc)\b/i.test(sub.label || '')))};
+    return {picture: !!sub?.picture, forced: !!sub?.forced, sdh: !!(sub && (sub.sdh || /\b(?:sdh|sme|cc)\b/i.test(sub.label || '')))};
   }
   function cleanCue(raw, {sdh = false, forced = false} = {}) {
     let text = raw
@@ -1264,7 +1295,7 @@ window.createSpectrePlayer = function (ui) {
     return text.trim();
   }
   async function subtitles(s) {
-    if (s.sub < 0 || !s.playingAt || Date.now() < s.subAfter || s.subRequest || s.cues.length > 60 || !s.play.sub_url ||
+    if (s.sub < 0 || !(s.playingAt || (video.paused && !s.wantResume && video.readyState >= 2)) || Date.now() < s.subAfter || s.subRequest || s.cues.length > 60 || !s.play.sub_url ||
         (s.cues.length && s.cues[s.cues.length - 1].end > current(s) + 120)) return;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const request = s.subRequest = {controller, timer: null};
@@ -1286,8 +1317,17 @@ window.createSpectrePlayer = function (ui) {
         if (!match) continue;
         const start = cueTime(match[1]), end = cueTime(match[2]);
         s.after = Math.max(s.after, start);
+        if (end <= pos - 4) continue;
+        if (kind.picture) {
+          const parts = match[3].trim().split(' '), image = new Image(), box = parts.slice(0, 6).map(Number);
+          if (!(box[4] > 0 && box[5] > 0)) continue;
+          image.onload = image.onerror = draw;      // While paused nothing else would paint it for a second.
+          image.src = 'data:image/png;base64,' + parts[6];
+          s.cues.push({start, end, value: '', image, box});
+          continue;
+        }
         const value = cleanCue(match[3], kind);
-        if (end > pos - 4 && value) s.cues.push({start, end, value});
+        if (value) s.cues.push({start, end, value});
       }
       if (s.cues.length !== before) { s.subEmpty = 0; mirrorCues(s); }
       else if ((s.subEmpty = (s.subEmpty || 0) + 1) > 5) s.subAfter = Date.now() + Math.min(10000, 1000 * s.subEmpty);
@@ -1771,7 +1811,9 @@ window.createSpectrePlayer = function (ui) {
       if (t.forced && !/\bforced\b/i.test(label)) label += ' · Forced';
       if (t.sdh && !/\bSDH\b/i.test(label)) label += ' · SDH';
       if (t.ad && !/\b(?:AD|audio description)\b/i.test(label)) label += ' · Audio description';
-      if (!tracks.some(o => o !== t && o.label === t.label)) return label;
+      const same = tracks.filter(o => o !== t && o.label === t.label);
+      if (t.picture && same.some(o => !o.picture)) label += ' · Image';
+      if (!same.some(o => !o.picture === !t.picture)) return label;
       if (t.title && !label.split(' · ').includes(t.title)) return label + ' · ' + t.title;
       return label + ' · Track ' + (t.i + 1);
     };
