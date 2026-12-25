@@ -33,6 +33,24 @@ class Case(unittest.TestCase):
         self.enter_patch(catalog, 'tmdb_get', self.tmdb)
 
 
+class ReleaseDay(unittest.TestCase):
+    def test_the_date_decides_and_not_when_tmdb_counts_the_episode(self):
+        """On the day itself TMDB still names the first episode as the next one, and no episode as shown."""
+        def begins(day, **raw):
+            return {'first_air_date': day, 'status': 'Returning Series', 'number_of_episodes': 8, 'last_episode_to_air': None,
+                    'next_episode_to_air': {'season_number': 1, 'episode_number': 1, 'air_date': day},
+                    'seasons': [{'season_number': 1, 'episode_count': 8, 'air_date': day}], **raw}
+        for status in 'Returning Series', 'Planned':
+            show = begins(day(0), status=status)
+            self.assertFalse(catalog._release_state(show, 'tv')['is_unreleased'], status)
+            self.assertEqual(catalog._season_summary(show['seasons'][0], show)['aired_episodes_count'], 1)
+        self.assertTrue(catalog._release_state(begins(day(1)), 'tv')['is_unreleased'])
+        weekly = {'last_episode_to_air': {'season_number': 3, 'episode_number': 2, 'air_date': day(-7)},
+                  'next_episode_to_air': {'season_number': 3, 'episode_number': 3, 'air_date': day(0)}}
+        season = {'season_number': 3, 'episode_count': 6, 'air_date': day(-14)}
+        self.assertEqual(catalog._season_summary(season, weekly)['aired_episodes_count'], 3)
+
+
 class Progress(Case):
     def test_a_title_opened_for_a_moment_is_not_in_progress(self):
         film_key, show = ('movie', 1, 0, 0), ('tv', 2)

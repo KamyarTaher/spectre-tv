@@ -249,6 +249,9 @@ def _release_state(raw, media_type):
         seasons = [s for s in raw.get('seasons') or [] if s.get('season_number') != 0]
         if seasons and all((s.get('air_date') or '') > today or s.get('episode_count') == 0 for s in seasons):
             pending = True
+        # On the day of an episode TMDB still calls it the next one, and a new series planned. The date decides.
+        if '' < ((raw.get('next_episode_to_air') or {}).get('air_date') or '') <= today:
+            planned = pending = False
     else:
         pending = raw.get('status') == 'Post Production'
     return {
@@ -270,8 +273,8 @@ def _season_state(total, aired, ongoing=False):
 def _season_summary(season, series):
     today = datetime.date.today().isoformat()
     number = season['season_number']
-    last = series.get('last_episode_to_air') or {}
     upcoming = series.get('next_episode_to_air') or {}
+    last = upcoming if '' < (upcoming.get('air_date') or '') <= today else series.get('last_episode_to_air') or {}
     count = season.get('episode_count') or 0
     aired = count
     if (season.get('air_date') or '') > today or _release_state(series, 'tv')['is_unreleased']:
