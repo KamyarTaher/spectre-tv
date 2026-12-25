@@ -141,6 +141,8 @@ interface SpectrePlayInfo {
   subtitle_size?: string;
   sub_url?: string;
   audio: SpectreAudioTrack[];
+  /** Soundtracks in the file, those the page does not list included. */
+  audio_count?: number;
   subs: SpectreSubTrack[];
   segments?: SpectreSegments;
   next?: SpectreNextEpisode | null;
@@ -386,6 +388,23 @@ interface SpectreMacBridge {
   notifyReady?(): void;
 }
 
+/** What the Android TV app found on its device, under the codec names of FFprobe. */
+interface SpectreAndroidAbilities {
+  video: Record<string, number>;
+  audio: string[];
+  dolby: number[];
+}
+
+/** web/tv/android.js. Only there inside the Android TV app. */
+interface SpectreAndroid {
+  abilities: SpectreAndroidAbilities | null;
+  adopt(video: HTMLVideoElement): void;
+  expect(track: number | null): void;
+  track(i: number, count: number): boolean;
+  exit(): void;
+  changeServer(): void;
+}
+
 /** The request for Home that index.html sends before the scripts arrive. */
 interface SpectreEarlyAnswer {
   stop: AbortController | null;
@@ -395,6 +414,9 @@ interface SpectreEarlyAnswer {
 interface Window {
   spectrePlayerShutdown?: () => Promise<void>;
   spectreMac?: SpectreMacBridge;
+  spectreAndroid?: SpectreAndroid;
+  /** Put there by the app, for the page of the chosen server only. */
+  spectreAndroidApp?: {postMessage(text: string): void; onmessage: ((event: {data: string}) => void) | null};
   spectreIntro?: SpectreIntroController & {finish?: () => void};
   spectreHome?: SpectreEarlyAnswer | null;
   WebKitPlaybackTargetAvailabilityEvent?: unknown;

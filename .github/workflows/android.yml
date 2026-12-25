@@ -1,0 +1,91 @@
+name: Android TV
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - androidtv/**
+      - .github/workflows/android.yml
+  pull_request:
+    paths: *paths
+  release:
+    types: [released]       # Not a prerelease: the README links to the app of the latest release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+defaults:
+  run:
+    working-directory: androidtv
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Check that a television lists the app
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging build/outputs/apk/debug/*.apk > "$RUNNER_TEMP/badging"
+          grep -q "leanback-launchable-activity: name='dev.spectretv.android.MainActivity'" "$RUNNER_TEMP/badging"
+          grep -q "banner='res/" "$RUNNER_TEMP/badging"
+      - name: See whether the project has its signing key
+        id: key
+        run: |
+          if test -e certificate.sha256; then
+            grep -Eqx '[0-9a-f]{64}' certificate.sha256
+            echo "key=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "No androidtv/certificate.sha256: a release goes out without the app." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish:
+    if: github.event_name == 'release' && needs.build.outputs.key == 'yes'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release      # Holds the key. Only a release from this repository can read it, never a pull request.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build, sign and attach the app
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SPECTRE_ANDROID_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -n "$KEYSTORE"
+          test -n "$SPECTRE_ANDROID_PASSWORD"
+          export SPECTRE_ANDROID_KEYSTORE="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$SPECTRE_ANDROID_KEYSTORE"' EXIT
+          printf %s "$KEYSTORE" | base64 -d > "$SPECTRE_ANDROID_KEYSTORE"
+          ./gradlew --no-daemon assembleRelease -Prelease="${TAG#v}"
+          app="$RUNNER_TEMP/spectre-tv-android.apk"
+          mv build/outputs/apk/release/*.apk "$app"
+          # An update installs only over the same key. A wrong one would lock everybody out of the next versions.
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$app" > "$RUNNER_TEMP/signers"
+          test "$(sed -n 's/^Signer .* certificate SHA-256 digest: //p' "$RUNNER_TEMP/signers")" = "$(cat certificate.sha256)"
+          gh release upload "$TAG" "$app" --clobber --repo "$GITHUB_REPOSITORY"

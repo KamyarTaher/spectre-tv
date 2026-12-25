@@ -592,7 +592,7 @@ test('stable device id is sent on open and 410 taken closes cleanly with clear m
   assert.equal(toasts.at(-1).dur, 8000);
 });
 
-async function domPlayerFixture({webos = false, userAgent = null, vtt = null, savedVolume = null,
+async function domPlayerFixture({webos = false, app = null, userAgent = null, vtt = null, savedVolume = null,
     audio = [], subs = [], audio_sel = 0, sub_sel = -1, Image = class { complete = true; naturalWidth = 1; }} = {}) {
   const byId = new Map(), requests = [], docEvents = {}, localStore = new Map();
   if (savedVolume != null) localStore.set('spectre_volume', String(savedVolume));
@@ -713,6 +713,7 @@ async function domPlayerFixture({webos = false, userAgent = null, vtt = null, sa
     },
   };
   if (webos) window.webOSSystem = {};
+  if (app) window.spectreAndroidApp = app;
   const sandbox = {
     window, document,
     navigator: {userAgent: userAgent || (webos ? 'Web0S' : 'Mozilla/5.0 Macintosh Chrome'), sendBeacon: () => true},
@@ -725,10 +726,18 @@ async function domPlayerFixture({webos = false, userAgent = null, vtt = null, sa
       return {ok: false, text: async () => ''};
     },
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/tv/player.js'), 'utf8'), sandbox);
+  vm.createContext(sandbox);
+  if (app) {
+    document.documentElement = makeNode('html');
+    const screen = byId.get('screen');
+    screen.dispatchEvent = event => screen.dispatch(event.type, event);
+    Object.assign(sandbox, {URL, Event, Element: class {}, location: {href: 'http://media:8092/tv/'}, performance: {now: () => app.clock}});
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/tv/android.js'), 'utf8'), sandbox);
+  }
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/tv/player.js'), 'utf8'), sandbox);
   const play = {
     duration: 1800, segments: {}, next: null, mode: 'A', start: 0, t0: 0, url: '/test.mp4',
-    sub_url: '/subs/', audio, subs, audio_sel, sub_sel, progressive: false,
+    sub_url: '/subs/', audio, subs, audio_sel, sub_sel, progressive: false, native_audio: !!app,
   };
   const player = window.createSpectrePlayer({
     api: async (url, {body} = {}) => {
@@ -751,7 +760,7 @@ async function domPlayerFixture({webos = false, userAgent = null, vtt = null, sa
     return prevented;
   }
   return {
-    player, video, root, byId, document, requests, localStore, play, openAndStart, at, press, painted, canvas,
+    player, video, root, byId, document, docEvents, requests, localStore, play, openAndStart, at, press, painted, canvas, window,
     get fsRequests() { return fsRequests; },
     get fsExits() { return fsExits; },
   };
@@ -1325,4 +1334,166 @@ test('the drawer keeps every track and native selection distinguishes descriptio
   assert.deepEqual(tv.video.audioTracks.map(track => track.enabled), [true, false, false]);
   assert.equal(tv.requests.some(req => req.url.endsWith('/select')), false);
   assert.equal(tv.byId.get('p-badges').textContent, 'JA AD');
+});
+
+function androidApp() {
+  const app = {
+    said: [], clock: 0, n: 0,
+    postMessage(text) {
+      const m = JSON.parse(text);
+      app.said.push(m);
+      if (m.n) app.n = m.n;
+    },
+    tell(film) {
+      app.onmessage({data: JSON.stringify({film: {n: app.n, ready: true, playing: true, waiting: false, ended: false,
+        play: true, at: 0, until: 30, width: 3840, height: 1600, tracks: [true, true], track: 0, error: 0, ...film}})});
+    },
+    orders: () => app.said.splice(0).map(m => m.do),
+  };
+  return app;
+}
+const sounds = [{i: 0, codec: 'truehd', label: 'English', sub_sel: -1}, {i: 1, codec: 'ac3', label: 'French', sub_sel: -1}];
+
+test('the Android app plays the film and the page keeps its controls', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 1});
+  assert.deepEqual(app.orders(), ['hello']);
+  app.onmessage({data: JSON.stringify({abilities: {video: {hevc10: 3840}, audio: ['ac3', 'truehd'], dolby: []}})});
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  const open = tv.requests.find(r => r.url.endsWith('open'));
+  assert.deepEqual({...open.body.caps.android.video}, {hevc10: 3840});
+  assert.equal(open.body.caps.webos, false);
+  const load = app.said.find(m => m.do === 'load');
+  assert.equal(load.url, 'http://media:8092/test.mp4');
+  assert.equal(load.track, 1);
+  assert.deepEqual(app.orders(), ['load', 'play']);
+  assert.equal(tv.byId.get('p-prep').hidden, false);
+  app.tell({playing: false, waiting: true, ready: false, tracks: [], track: -1});
+  app.tell({track: 1});
+  assert.equal(tv.byId.get('p-prep').hidden, true, 'the first picture uncovers the film');
+  assert.deepEqual(app.orders(), [], 'the right soundtrack plays already');
+  app.clock = 2000;
+  assert.equal(tv.video.currentTime, 2);
+  tv.press({keyCode: 13, key: 'Enter'});
+  assert(tv.video.paused);
+  app.clock = 9000;
+  assert.equal(tv.video.currentTime, 2, 'a paused film stands still');
+  assert.deepEqual(app.orders(), ['pause']);
+});
+
+test('a key held on the remote counts once in the Android app, whose WebView never says "repeat"', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 0});
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  app.tell({track: 0});
+  app.orders();
+  const key = (name, timeStamp) => {
+    const e = {keyCode: 13, key: 'Enter', isTrusted: true, repeat: false, timeStamp};
+    for (const f of tv.docEvents[name]) f(e);
+    if (name === 'keydown') tv.press(e);
+  };
+  for (const at of [1000, 1500, 1550, 1600, 1650]) key('keydown', at);
+  assert(tv.video.paused);
+  assert.deepEqual(app.orders(), ['pause']);
+  key('keyup', 1700);
+  key('keydown', 1800);
+  assert.deepEqual(app.orders(), ['play']);
+  // The keyboard of the television opened on that press and kept its keyup.
+  key('keydown', 9000);
+  assert.deepEqual(app.orders(), ['pause'], 'a key let go unseen is a new press');
+});
+
+test('an answer that left before our last order is not believed', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 0});
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  app.tell({at: 10, track: 0});
+  tv.video.currentTime = 600;
+  assert.equal(tv.video.currentTime, 600);
+  app.tell({n: app.n - 1, at: 10.2});
+  assert.equal(tv.video.currentTime, 600);
+  assert(tv.video.seeking);
+  app.tell({at: 600, playing: false, waiting: true});
+  assert(tv.video.seeking);
+  app.tell({at: 600});
+  assert(!tv.video.seeking);
+});
+
+test('a film the app cannot show is asked for again another way', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 0});
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  app.tell({ready: false, playing: false, error: 4});
+  await new Promise(resolve => setImmediate(resolve));
+  const select = tv.requests.find(r => r.url.endsWith('select'));
+  assert.equal(select.body.lane, 'B');
+});
+
+test('leaving stops the player of the app', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 0});
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  app.tell({at: 42, track: 0});
+  app.orders();
+  const payload = tv.player.close();
+  assert.equal(payload.pos, 42);
+  assert.deepEqual(app.orders(), ['pause', 'stop']);
+});
+
+test('the film of the app is uncovered even when its start asks for another place or soundtrack', async () => {
+  for (const [why, first, order] of [['track', {at: 0, track: 0}, 'track'], ['resume', {at: 0, track: 1}, 'seek']]) {
+    const app = androidApp();
+    const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 1});
+    if (why === 'resume') tv.play.start = 600;
+    await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+    await new Promise(resolve => setImmediate(resolve));
+    app.orders();
+    const came = [];
+    for (const name of ['loadeddata', 'canplay']) tv.video.addEventListener(name, () => came.push(name));
+    app.tell(first);
+    assert.deepEqual(app.orders(), [order], why);
+    assert.equal(tv.byId.get('p-prep').hidden, false, why);
+    app.tell({at: why === 'resume' ? 600 : 0, track: 1});
+    assert.equal(tv.byId.get('p-prep').hidden, true, why + ': the film plays behind the black screen');
+    assert.deepEqual(app.orders(), [], why);
+    assert.deepEqual(came, ['loadeddata', 'canplay'], why + ': the order in the middle loses no event');
+  }
+});
+
+test('a soundtrack the page does not list leaves the numbers of the others right', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 1});
+  tv.play.audio_count = 3;
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  app.tell({track: 1, tracks: [true, true, true]});
+  assert.equal(tv.requests.find(r => r.url.endsWith('select')), undefined, 'the file plays as it is');
+  // One of the three is of a kind the app does not see: its numbers can no longer be trusted.
+  app.tell({track: 1, tracks: [true, true]});
+  assert.equal(tv.window.spectreAndroid.track(1, tv.play.audio_count), false);
+});
+
+test('a film asked for again names what the device plays now', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 0});
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(tv.requests.find(r => r.url.endsWith('open')).body.caps.android, null);
+  app.onmessage({data: JSON.stringify({abilities: {video: {h264: 1920}, audio: ['eac3'], dolby: []}})});
+  app.tell({ready: false, playing: false, error: 4});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...tv.requests.find(r => r.url.endsWith('select')).body.caps.android.audio], ['eac3']);
+});
+
+test('the page over the film is transparent for the oldest WebView the app accepts', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../web/tv/player.css'), 'utf8');
+  const rule = css.split('\n').find(line => line.startsWith('html.native-video'));
+  // Chromium knows :is() from 88 on, and drops a whole rule that names it before. The app runs from 83.
+  assert.deepEqual(rule.split('{')[0].trim().split(/,\s*/),
+    ['html.native-video', 'html.native-video body', 'html.native-video #player', 'html.native-video #screen']);
 });

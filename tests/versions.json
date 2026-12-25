@@ -1,11 +1,15 @@
 {
+ "/tv/android.js": {
+  "v": "3",
+  "sha": "08bc9f287441b9ee"
+ },
  "/tv/brand-intro.mp4": {
   "v": "33",
   "sha": "a1e0ab23a030bd92"
  },
  "/tv/home.js": {
-  "v": "1",
-  "sha": "c480aa7cc32749d3"
+  "v": "2",
+  "sha": "5ea749ced5629261"
  },
  "/tv/intro.js": {
   "v": "34",
@@ -16,12 +20,12 @@
   "sha": "819c510fd0691671"
  },
  "/tv/player.css": {
-  "v": "59",
-  "sha": "d7f6f213a5e09b81"
+  "v": "61",
+  "sha": "cee5924934edb7be"
  },
  "/tv/player.js": {
-  "v": "80",
-  "sha": "8dff17f4a98cf5b0"
+  "v": "82",
+  "sha": "9df3a93a2e7b02cd"
  },
  "/tv/spotlights/runtime.js": {
   "v": "63",
@@ -32,11 +36,11 @@
   "sha": "95a96620cce1aab9"
  },
  "/tv/tv.css": {
-  "v": "79",
-  "sha": "010ace1f1591a133"
+  "v": "80",
+  "sha": "bf3e5dc5c40a0300"
  },
  "/tv/tv.js": {
-  "v": "87",
-  "sha": "3bb9b7f5e74fa708"
+  "v": "89",
+  "sha": "ded5dfa914e3b53a"
  }
 }

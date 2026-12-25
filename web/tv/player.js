@@ -17,9 +17,13 @@ window.createSpectrePlayer = function (ui) {
   const countdownBar = elCountdown && elCountdown.querySelector ? elCountdown.querySelector('i') : null;
   const base = '/api/tv/stream/';
   const webos = !!window.webOSSystem || /Web0S|webOS/i.test(navigator.userAgent);
+  const android = window.spectreAndroid;
+  const television = webos || !!android;      // A television: its remote, its own volume, nobody touches the picture.
+  android?.adopt(video);
   const macApp = () => window.spectreMac?.isApp ? window.spectreMac : null;
   const touch = () => window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   function nativeHls() {
+    if (android) return true;
     // Chromium can report "maybe" despite needing the MSE adapter.
     if (!webos && window.MediaSource && /Chrome|Chromium|Edg\//.test(navigator.userAgent)) return false;
     return video.canPlayType?.('application/vnd.apple.mpegurl') || video.canPlayType?.('application/x-mpegURL');
@@ -29,6 +33,7 @@ window.createSpectrePlayer = function (ui) {
     const ua = navigator.userAgent;
     const apple = macApp() || /SpectreTVMac/i.test(ua) ||
       (/Macintosh|iPhone|iPad|iPod/i.test(ua) && /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS|OPR/i.test(ua));
+    if (android) return {...caps, android: android.abilities};
     if (webos || !apple || !nativeHls() || !video.canPlayType?.('application/vnd.apple.mpegurl')) return caps;
     const hevc = ['hvc1.1.6.L93.B0', 'hvc1.2.4.L153.B0', 'hvc1'].some(codec => {
       const mime = 'video/mp4; codecs="' + codec + '"';
@@ -45,7 +50,7 @@ window.createSpectrePlayer = function (ui) {
       const saved = window.sessionStorage && window.sessionStorage.getItem(key);
       if (saved) return saved;
     } catch (_) {}
-    const id = (webos ? 'tv-' : 'web-') + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16)).join('');
+    const id = (television ? 'tv-' : 'web-') + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16)).join('');
     try { if (window.sessionStorage) window.sessionStorage.setItem(key, id); } catch (_) {}
     return id;
   })();
@@ -224,7 +229,7 @@ window.createSpectrePlayer = function (ui) {
   let ownedTrack = null;
   const nativeCues = [];
   function mirrorCues(s) {
-    if (webos || !window.VTTCue || !video.addTextTrack) return;
+    if (television || !window.VTTCue || !video.addTextTrack) return;
     if (!ownedTrack && !s.cues.length) return;
     try {
       if (!ownedTrack) ownedTrack = video.addTextTrack('subtitles', 'Subtitles', '');
@@ -245,7 +250,7 @@ window.createSpectrePlayer = function (ui) {
       syncPresentation();
     } catch (_) { /* DOM cues remain available on partial TextTrack implementations. */ }
   }
-  if (!webos) {
+  if (!television) {
     const savedVol = loadVolume();
     lastVolume = savedVol > 0 ? savedVol : 1;
     try {
@@ -415,7 +420,7 @@ window.createSpectrePlayer = function (ui) {
   const episode = s => s.body.media_type === 'tv' ? 'S' + pad(s.body.season) + ' · E' + pad(s.body.episode)
     + (s.options.name ? '   ' + s.options.name : '') : '';
   const current = s => s.seekingTo != null ? s.seekingTo : video.currentTime + (s.play ? s.play.t0 : 0);
-  const media = !webos && navigator.mediaSession;
+  const media = !television && navigator.mediaSession;
   let wakeRequest = null;
   function releaseWake() {
     const lock = wakeRequest?.lock;
@@ -425,7 +430,7 @@ window.createSpectrePlayer = function (ui) {
     }
   }
   async function acquireWake() {
-    if (webos || !navigator.wakeLock || wakeRequest || document.hidden || video.paused ||
+    if (television || !navigator.wakeLock || wakeRequest || document.hidden || video.paused ||
         !session?.started || session.loading || session.failed) return;
     const request = wakeRequest = {lock: null};
     try {
@@ -436,7 +441,7 @@ window.createSpectrePlayer = function (ui) {
     } catch (_) { if (wakeRequest === request) wakeRequest = null; }
   }
   function playbackState(s, playing) {
-    if (webos) return;
+    if (television) return;
     if (playing) acquireWake();
     else releaseWake();
     try {
@@ -490,7 +495,7 @@ window.createSpectrePlayer = function (ui) {
   }
   function osdButtons() {
     const btns = [elBack, elRewind, elToggle, elForward, elTracks, elNext];
-    if (!webos) btns.push(muteBtn, pipBtn, airplayBtn, fsBtn);
+    if (!television) btns.push(muteBtn, pipBtn, airplayBtn, fsBtn);
     return btns.filter(el => el && !el.hidden);
   }
   function formatSubOffset(val) {
@@ -862,7 +867,7 @@ window.createSpectrePlayer = function (ui) {
     drawer.innerHTML = '';
     elToast.hidden = true;
     s.subOffsetBtn = null;
-    if (!webos && !s.advancing) {
+    if (!television && !s.advancing) {
       if (macApp()) {
         if (!shuttingDown && s.enteredMacFs && macApp().fullscreen) exitFullscreenSafe();
       } else if (isFullscreen()) {
@@ -1018,7 +1023,7 @@ window.createSpectrePlayer = function (ui) {
         setBusy(false);
         osd();
         elToggle.focus({preventScroll: true});
-        toast(webos ? 'Press OK to play' : 'Press Play to start');
+        toast(television ? 'Press OK to play' : 'Press Play to start');
       } else recover();
     }
   }
@@ -1074,8 +1079,11 @@ window.createSpectrePlayer = function (ui) {
       if (kept) {
         video.pause();      // Still filling its buffer when OK came: "playing" must be heard again.
         if (video.readyState) loadedMetadata();
-      } else video.src = source(play);
-      if (webos && play.mode === 'A') loadKeys(s, play);
+      } else {
+        android?.expect(play.native_audio ? play.audio_sel : null);
+        video.src = source(play);
+      }
+      if (television && play.mode === 'A') loadKeys(s, play);
     } else {
       try {
         const Hls = await hls();
@@ -1175,7 +1183,7 @@ window.createSpectrePlayer = function (ui) {
     // share the original 45 s deadline, including while the page is suspended.
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const request = s.selection = {controller};
-    const body = {sid: s.sid, pos, lane, audio, gen: s.selectGen, caps: s.body.caps};
+    const body = {sid: s.sid, pos, lane, audio, gen: s.selectGen, caps: capabilities()};
     if (recovering) body.recover = true;
     if (dest == null) body.audio_change = true;
     if (s.skippedTo === pos) body.skip_intro = true;
@@ -1461,7 +1469,7 @@ window.createSpectrePlayer = function (ui) {
     root.hidden = prep.hidden = false;
     playbackState(s, false);
     bindMediaSession(s);
-    if (!webos) { syncVolumeUI(); syncFullscreenUI(); }
+    if (!television) { syncVolumeUI(); syncFullscreenUI(); }
     root.classList.add('osd-on');
     root.classList.remove('scrubbing', 'drawer-open', 'skip-on', 'countdown-on');
     document.body.classList.add('watching');
@@ -1478,7 +1486,7 @@ window.createSpectrePlayer = function (ui) {
     setText(elPrepEp, episode(s));
     tickTimer = setInterval(tick, 1000);
     tick();
-    if (!webos && !nativeHls()) hls().catch(() => {});
+    if (!television && !nativeHls()) hls().catch(() => {});
     const openStart = Date.now();
     const r = await post('open', body);
     if (s !== session) {
@@ -1716,6 +1724,7 @@ window.createSpectrePlayer = function (ui) {
   // return false whenever ambiguous so the caller falls back cleanly to Lane B remux.
   function selectNativeAudioTrack(native, target, play, isInitialLoad) {
     if (!target) return false;
+    if (android) return android.track(target.i, play.audio_count || play.audio.length);
     if (!native || !native.length) return !!(isInitialLoad && target.native_default);
     const tracks = [];
     for (let i = 0; i < native.length; i++) tracks.push(native[i]);
@@ -1822,7 +1831,7 @@ window.createSpectrePlayer = function (ui) {
         if (a.i === play.audio_sel) return remember(a.i, s.sub);
         const subtitle = s.chosenSub ? s.sub : a.sub_sel;
         const native = video.audioTracks;
-        if (play.native_audio && ['aac', 'ac3', 'eac3'].includes(a.codec) &&
+        if (play.native_audio && (android?.abilities?.audio || ['aac', 'ac3', 'eac3']).includes(a.codec) &&
             selectNativeAudioTrack(native, a, play, false)) {
           play.audio_sel = a.i;
           chooseSub(subtitle, false);
@@ -1954,10 +1963,10 @@ window.createSpectrePlayer = function (ui) {
   }
   function onKey(e) {
     if (e.metaKey || e.ctrlKey) return;
-    if (!webos && (e.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) &&
+    if (!television && (e.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) &&
         e.key !== 'Escape') return;
     const s = session, key = e.key || '';
-    if (!webos && key === 'Tab') {
+    if (!television && key === 'Tab') {
       if (s?.play && !s.failed && prep.hidden) { s.osdNav = true; osd(); }
       return;
     }
@@ -1995,7 +2004,7 @@ window.createSpectrePlayer = function (ui) {
         root.classList.remove('osd-on');
         s.osdNav = false;
         // Pressing Back shakes the Magic Remote, and that shake must not undo it.
-        wakeAfter = Date.now() + (webos ? 900 : 300);
+        wakeAfter = Date.now() + (television ? 900 : 300);
         wakeFrom = null;
         if (pointerFrame) cancelAnimationFrame(pointerFrame);
         pointerFrame = 0;
@@ -2018,7 +2027,7 @@ window.createSpectrePlayer = function (ui) {
       }
       return;
     }
-    if (!webos) {
+    if (!television) {
       const lower = key.length === 1 ? key.toLowerCase() : '';
       if (!e.altKey) {
         if (lower === 'k') return toggle();
@@ -2221,7 +2230,7 @@ window.createSpectrePlayer = function (ui) {
       toggleOsdNow(s);
     }, 280);
   }
-  if (!webos) {
+  if (!television) {
     document.addEventListener('keyup', e => {
       const s = session;
       if (!s || s.scrub == null || s.repeats || dragId != null) return;
@@ -2241,8 +2250,8 @@ window.createSpectrePlayer = function (ui) {
     });
   }
   video.onclick = event => {
-    if (!webos && Date.now() < ignoreMouseUntil) return;
-    if (!webos && event && (event.pointerType === 'touch' || (!event.pointerType && touch()))) return tapVideo(event.clientX);
+    if (!television && Date.now() < ignoreMouseUntil) return;
+    if (!television && event && (event.pointerType === 'touch' || (!event.pointerType && touch()))) return tapVideo(event.clientX);
     autoAdvances = 0;
     if (!drawer.hidden) return closeDrawer();
     toggle();
@@ -2251,8 +2260,8 @@ window.createSpectrePlayer = function (ui) {
   if (elPrepBack) elPrepBack.onclick = () => close();
   elTracks.onclick = () => { autoAdvances = 0; openTracks(); };
   elToggle.onclick = () => { autoAdvances = 0; toggle(); };
-  elForward.onclick = () => { autoAdvances = 0; scrub(10, false, null, webos ? 600 : 180); };
-  elRewind.onclick = () => { autoAdvances = 0; scrub(-10, false, null, webos ? 600 : 180); };
+  elForward.onclick = () => { autoAdvances = 0; scrub(10, false, null, television ? 600 : 180); };
+  elRewind.onclick = () => { autoAdvances = 0; scrub(-10, false, null, television ? 600 : 180); };
   elNext.onclick = elPlayNext.onclick = () => next(false);
   elStay.onclick = () => { autoAdvances = 0; stay(); };
   elSkip.onclick = () => { autoAdvances = 0; skipMarker(); };
@@ -2296,7 +2305,7 @@ window.createSpectrePlayer = function (ui) {
   elScrub.onmousemove = event => {
     if (dragId == null && session?.scrub == null && Date.now() >= ignoreScrubClickUntil) previewScrub(event.clientX);
   };
-  if (!webos) {
+  if (!television) {
     elScrub.addEventListener('pointerdown', e => {
       const s = session;
       if (!s?.play || !seekable(s) || dragId != null || e.button !== 0 || e.isPrimary === false) return;
@@ -2352,7 +2361,7 @@ window.createSpectrePlayer = function (ui) {
     if (now < ignoreMouseUntil || now < wakeAfter || pointerFrame || !session || !session.started) return;
     // A hand holding the remote never stops trembling. Visible controls stay for a real move,
     // hidden ones come back for a sweep: enough travel from one point within 600 ms.
-    const travel = root.classList.contains('osd-on') ? (webos ? 24 : 8) : webos ? 60 : 12;
+    const travel = root.classList.contains('osd-on') ? (television ? 24 : 8) : television ? 60 : 12;
     if (!wakeFrom || now - wakeFrom.at > 600) {
       wakeFrom = {x: event.clientX, y: event.clientY, at: now};
       return;
@@ -2370,8 +2379,8 @@ window.createSpectrePlayer = function (ui) {
     if (document.hidden) {
       cancelMeasure();
       releaseWake();
-      if (webos) { release(); close(false); }
-    } else if (!webos && session?.sid) {
+      if (television) { release(); close(false); }
+    } else if (!television && session?.sid) {
       acquireWake();
       clearTimeout(session.poll);
       poll(session);

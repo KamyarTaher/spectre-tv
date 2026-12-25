@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="address">Adresse du serveur Spectre TV</string>
+    <string name="connect">Se connecter</string>
+    <string name="connecting">Connexion…</string>
+    <string name="invalid">Entrez l’adresse de votre serveur, en HTTP ou en HTTPS.</string>
+    <string name="unreachable">Ce serveur ne répond pas. Vérifiez l’adresse et réessayez.</string>
+    <string name="exposed">Ce serveur est sur Internet. Utilisez une adresse qui commence par https.</string>
+    <string name="old_webview">Mettez à jour Android System WebView dans le Play Store, puis rouvrez Spectre TV.</string>
+</resources>

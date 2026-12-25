@@ -668,6 +668,7 @@ html:is(.is-desktop,.is-touch) .pointer #trailer-toggle { background: white; col
 .modal-card h2 { font-size: 1.86rem; }
 .modal-card p { margin: 1rem 0 1.65rem; font-size: 1.14rem; line-height: 1.42; overflow-wrap: anywhere; }
 .modal-card .btn-row { gap: 1.12rem; }
+.modal-card h2 + .btn-row { margin-top: 1.65rem; }
 .modal-card button.focused { transform: scale(1.035); }
 #exit-confirm.focused { color: white; background: #b10f2a; }
 .toast {

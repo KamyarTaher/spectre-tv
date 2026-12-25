@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Spectre TV</string>
+    <string name="address">Spectre TV server URL</string>
+    <string name="address_hint" translatable="false">192.168.1.20:8092</string>
+    <string name="connect">Connect</string>
+    <string name="connecting">Connecting…</string>
+    <string name="invalid">Enter the HTTP or HTTPS address of your server.</string>
+    <string name="unreachable">Could not reach this server. Check the address and try again.</string>
+    <string name="exposed">This server is on the internet. Use an address that starts with https.</string>
+    <string name="old_webview">Update Android System WebView in the Play Store, then open Spectre TV again.</string>
+</resources>

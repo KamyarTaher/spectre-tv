@@ -229,7 +229,7 @@ test('mobile @media (max-width: 800px) hides .kb-grid while keeping native searc
   }
 });
 
-function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = () => 0, realPlayer = false, abort = false, clock, agent = 'Chrome/140'} = {}) {
+function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = () => 0, realPlayer = false, abort = false, clock, agent = 'Chrome/140', android} = {}) {
   const nodes = new Map(), timers = new Map(), requests = [], plays = [], holds = [];
   const events = {}, observers = [];
   function listen(name, fn, options) {
@@ -394,7 +394,7 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
     cancelAnimationFrame() {},
     crypto: {getRandomValues: webcrypto.getRandomValues.bind(webcrypto)},
     window: {
-      innerWidth: 1920, innerHeight: 1080,
+      innerWidth: 1920, innerHeight: 1080, spectreAndroid: android,
       addEventListener: listen,
       matchMedia: query => ({matches: query.includes('pointer') ? touch : true}),
       createSpectrePlayer: hooks => ({hooks, active: false, open(item, opts, origin) { plays.push({item, opts, origin}); },
@@ -3345,4 +3345,16 @@ test('a late settings read cannot undo a newly saved subtitle size', async () =>
   await get;
   assert.equal(size.textContent, 'Large');
   assert.deepEqual(s.requests.at(-1).body.prefs, {subtitle_size: 'large'});
+});
+
+test('the Android TV app gets the page of a television, with its keyboard and its way out', () => {
+  const s = richSandbox({android: {}, onFetch: async () => ({rows: []})});
+  s.ui.updateDeviceMode();
+  assert.ok(s.document.documentElement.classList.contains('is-webos'));
+  assert.equal(s.ui.kbHidden(), false);
+  const home = s.document.querySelector('.nav-btn.active');
+  home.dataset.nav = 'home';
+  s.ui.state.focusedEl = home;
+  s.ui.handleBack();
+  assert(!s.document.querySelector('#exit-overlay').classList.contains('hidden'));
 });
