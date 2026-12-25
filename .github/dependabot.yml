@@ -3,6 +3,8 @@ updates:
   - package-ecosystem: pip
     directory: /
     schedule: {interval: weekly}
+    # Whoever has an older version that works keeps it: libtorrent 2.0 comes with Debian and Ubuntu.
+    versioning-strategy: increase-if-necessary
   - package-ecosystem: npm
     directory: /
     schedule: {interval: weekly}
