@@ -44,7 +44,7 @@ media/
 
 The scanner recognizes MP4, M4V, MKV, WebM, MOV, AVI, TS and M2TS. Use `S01E02`, `1x02` or a numbered episode in a season folder. A year helps distinguish remakes. To choose an exact TMDB match, add a tag such as `{tmdb-12345}` to the movie name or show folder. Hidden files, symbolic links, empty files, samples and common extras are skipped.
 
-Keep SRT, WebVTT, ASS or SSA subtitles next to the film or episode. Use the same base name, optionally followed by a language code and `.forced` or `.sdh`. A plain `Film.srt` works too. Spectre reads UTF-8, UTF-16 with a byte order mark and older Windows-1252 files. Text is converted to WebVTT. Image subtitles and advanced ASS styling are unsupported.
+Keep SRT, WebVTT, ASS or SSA subtitles next to the film or episode. Use the same base name, optionally followed by a language code and `.forced` or `.sdh`. A plain `Film.srt` works too. Spectre reads UTF-8, UTF-16 with a byte order mark and older Windows-1252 files. Text is converted to WebVTT. Subtitles stored inside the film as pictures (Blu-ray, DVD, broadcast) are shown as they are, without touching the video. Advanced ASS styling, and picture subtitles in a file of their own, are unsupported.
 
 ## Docker Compose
 

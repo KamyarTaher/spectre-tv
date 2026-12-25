@@ -102,6 +102,7 @@ interface SpectreSubTrack {
   i: number;
   label?: string;
   forced?: boolean;
+  picture?: boolean;
 }
 
 interface SpectreSegment {
@@ -287,7 +288,7 @@ interface SpectrePlayerSession {
   origin: Element | null;
   opened: number;
   extent: number;
-  cues: Array<{ start: number; end: number; value: string }>;
+  cues: Array<{ start: number; end: number; value: string; image?: HTMLImageElement; box?: number[] }>;
   play?: SpectrePlayInfo | null;
   started?: boolean;
   loading?: boolean;

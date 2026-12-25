@@ -13,6 +13,7 @@ import signal
 import stat
 import statistics
 import subprocess
+import sys
 import threading
 import time
 
@@ -28,6 +29,7 @@ FFMPEG = core.settings.ffmpeg
 FFPROBE = core.settings.ffprobe
 GPU = core.settings.vaapi
 TEXT = {'ass', 'ssa', 'subrip', 'srt', 'webvtt', 'mov_text', 'text'}
+PICTURES = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}    # drawn by the page, see tv_pictures.py
 SUBTITLE_FILES = {".ass", ".srt", ".ssa", ".vtt"}
 MAX_SUBTITLE_BYTES = 8 * 1024**2
 
@@ -44,7 +46,8 @@ log = logging.getLogger('spectre.stream.media')
 # Never subtract preroll, or Skip Intro / Recap can jump back inside the intro window.
 PREROLL = 0
 MAX_PROBE_BYTES = 4 * 1024**2
-MAX_CUE_BYTES = 64 * 1024
+MAX_CUE_BYTES = 1024**2     # one picture, a screen full of signs included
+SUB_AHEAD = 180             # seconds past its start that a reader has surely read at once
 SKEW_MIN = 1.0
 SKEW_PREROLL = 12.0
 SKEW_PREROLL_MAX = 30.0
@@ -56,7 +59,7 @@ MAX_EXPLICIT_TS_CUTS = 12_000
 # (empty hvcC), after video bit rate and Dolby Vision compatibility. Older entries are probed again.
 PROBE_VERSION = 4
 PROBE_ENTRIES = (
-    'format=duration:stream=codec_type,codec_name,codec_tag_string,channels,pix_fmt,profile,width,height,'
+    'format=duration,start_time:stream=codec_type,codec_name,codec_tag_string,channels,pix_fmt,profile,width,height,'
     'color_transfer,bit_rate,extradata_size'
     ':stream_tags=language,title,BPS,BPS-eng:stream_disposition'
     ':stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id,bl_present_flag,el_present_flag'
@@ -149,11 +152,13 @@ def terminate(proc, *, fast_kill=False):
                 os.killpg(proc.pid, signal.SIGTERM)
                 proc.wait(timeout=0.6)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            pass
         except ProcessLookupError:
+            pass
+        # Also what the process has started: tv_pictures.py ends at once, its FFmpeg may still wait for the film.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
             pass
     proc.wait()
 
@@ -823,13 +828,20 @@ def subtitle_text(path):
         return raw.decode("cp1252", "replace")
 
 
-def subtitle_command(settings, path, index, start, output, film=True):
+def picture_command(codec, index, begin, output, source):
+    return [sys.executable, '-I', str(Path(__file__).with_name('tv_pictures.py')), codec, str(index), str(begin), str(output),
+            *source]
+
+
+def subtitle_command(settings, path, index, start, output, film=True, picture='', begin=0.0):
     """Reads a film at sixty times its speed, which leaves a slow disk time for the picture."""
     seek = ["-ss", f"{start:.3f}"] if start else []
     rate = ["-readrate", "60", "-readrate_initial_burst", "240"] if film else []
-    return [settings.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1",
-            "-protocol_whitelist", "file", *seek, *rate, "-i", f"file:{path}", "-map", f"0:s:{index}",
-            "-c:s", "webvtt", "-output_ts_offset", f"{start:.3f}",
+    source = [settings.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1",
+              "-protocol_whitelist", "file", *seek, *rate, "-i", f"file:{path}"]
+    if picture:
+        return picture_command(picture, index, begin, output, source)
+    return [*source, "-map", f"0:s:{index}", "-c:s", "webvtt", "-output_ts_offset", f"{start:.3f}",
             "-flush_packets", "1", "-fs", str(MAX_SUBTITLE_BYTES), "-f", "webvtt", str(output)]
 
 
@@ -855,7 +867,7 @@ def track(s, i):
     if title and title.casefold() not in {p.casefold() for p in parts if p}:
         parts.append(title)
     return dict(i=i, language=code, label=' · '.join(p for p in parts if p), title=title,
-                original=original, ad=ad, forced=forced, sdh=sdh, codec=s['codec_name'],
+                original=original, ad=ad, forced=forced, sdh=sdh, codec=s['codec_name'], picture=s['codec_name'] in PICTURES,
                 default=bool(disposition.get('default')), channels=s.get('channels', 0))
 
 
@@ -876,13 +888,13 @@ def default_sub(subs, audio, subtitle_pref=''):
     eligible = [s for s in subs if s['language'] == code]
     if not eligible:
         return -1
-    return min(eligible, key=lambda s: (s['forced'], s['sdh'], not s['default'], s['i']))['i']
+    return min(eligible, key=lambda s: (s['forced'], s['picture'], s['sdh'], not s['default'], s['i']))['i']
 
 
 def track_signature(track):
     if track is None:
         return {'off': True}
-    return {k: track.get(k) for k in ('i', 'language', 'title', 'ad', 'forced', 'sdh', 'codec', 'channels')}
+    return {k: track.get(k) for k in ('i', 'language', 'title', 'ad', 'forced', 'sdh', 'codec', 'picture', 'channels')}
 
 
 def remembered(tracks, saved, fallback):
@@ -897,7 +909,7 @@ def remembered(tracks, saved, fallback):
     if not candidates:
         return fallback
     return max(candidates, key=lambda t: tuple(t.get(k) == saved.get(k)
-               for k in ('title', 'channels', 'codec', 'i')))['i']
+               for k in ('picture', 'title', 'channels', 'codec', 'i')))['i']
 
 
 def inspect(info):
@@ -909,7 +921,7 @@ def inspect(info):
              if s.get('codec_name')]
     native = next((a['i'] for a in audio if a['default']), 0)
     subs = [track(s, i) for i, s in enumerate(s for s in streams if s.get('codec_type') == 'subtitle')
-            if s.get('codec_name') in TEXT]
+            if s.get('codec_name') in TEXT | PICTURES]
     for a in audio:
         a['sub_sel'] = default_sub(subs, a)
         a['native_default'] = a['i'] == native
@@ -1200,6 +1212,7 @@ class Media:
         self.video_proc = self.sub_proc = self.probe_proc = None
         self.variant = 0
         self.duration = 0
+        self.begin = 0.0     # what the clock of the file shows at the start of the film: zero, except in a .ts
         self.audio, self.subs = [], []
         self.times = []
         self.cues = []
@@ -1220,6 +1233,7 @@ class Media:
         self.sub_start = 0
         self.sub_offset = 0
         self.sub_after = -1
+        self.sub_began = 0.0
         self.sub_complete = False
         self.generation = 0
         self.progressive = False
@@ -1434,6 +1448,7 @@ class Media:
         with self.lock:
             self.video, self.audio, self.subs, self.duration = video, audio, subs, duration
             self.segments = tv_segments.chapters(info.get('chapters'), duration)
+            self.begin = float((info.get('format') or {}).get('start_time') or 0)
         return choice
 
     def probe(self, url, suffix, pieces, pos, requested=None):
@@ -1900,7 +1915,11 @@ class Media:
             if idx != -1 and not any(s['i'] == idx for s in self.subs):
                 raise ValueError('Unknown subtitle track')
             path = self.directory / 'sub.vtt'
-            need_restart = idx != self.sub_id or pos < self.sub_start
+            # FFmpeg paces itself on the lines it reads, and they are far apart: after its first burst it may be hardly
+            # faster than the film. A viewer who jumped past it would wait for minutes.
+            jumped = (not self.progressive and self.sub_proc is not None and self.sub_proc.poll() is None
+                      and pos > self.sub_start + SUB_AHEAD + time.monotonic() - self.sub_began)
+            need_restart = idx != self.sub_id or pos < self.sub_start or jumped
             if need_restart:
                 old_sub = self.sub_proc
                 self.sub_proc = None
@@ -1928,13 +1947,16 @@ class Media:
                     self.sub_start = max(0, pos - 2)
                 else:
                     self.sub_start = max(0, pos - 60)
+                picture = next((s['codec'] for s in self.subs if s['i'] == idx and s.get('picture')), '')
                 if self.progressive:
                     seek = ['-ss', str(self.sub_start)] if self.sub_start else []
                     sub_url = self._variant_url() + '&sub=1'
-                    args = [FFMPEG, '-nostdin', '-loglevel', 'error',
-                            *_input(sub_url, seekable=self.seekable or bool(self.random_seek and self.sub_start)),
-                            '-readrate', '8', *seek, '-copyts', '-i', sub_url, '-map', f'0:s:{idx}',
-                            '-c:s', 'webvtt', '-flush_packets', '1', '-fs', str(MAX_SUBTITLE_BYTES), str(path)]
+                    source = [FFMPEG, '-nostdin', '-loglevel', 'error',
+                              *_input(sub_url, seekable=self.seekable or bool(self.random_seek and self.sub_start)),
+                              '-readrate', '8', '-readrate_initial_burst', '48', *seek, '-copyts', '-i', sub_url]
+                    args = picture_command(picture, idx, self.begin, path, source) if picture else [
+                        *source, '-map', f'0:s:{idx}', '-c:s', 'webvtt', '-flush_packets', '1',
+                        '-fs', str(MAX_SUBTITLE_BYTES), str(path)]
                 else:
                     source, index = self.url, idx
                     if idx in self.sidecars:
@@ -1945,10 +1967,10 @@ class Media:
                         source.write_text(subtitle_text(sidecar), encoding='utf-8')
                         index, self.sub_start = 0, 0
                     args = subtitle_command(core.settings, source, index, self.sub_start, path,
-                                            film=idx not in self.sidecars)
+                                            film=idx not in self.sidecars, picture=picture, begin=self.begin)
                 self.sub_complete = False
                 self.sub_proc = self.spawn(args)
-                self.sub_id = idx
+                self.sub_id, self.sub_began = idx, time.monotonic()
             if not path.exists():
                 return b'WEBVTT\n\n'
             with path.open('rb') as stream:

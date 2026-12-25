@@ -308,13 +308,13 @@ class StreamTest(unittest.TestCase):
     def test_subtitle_language_text_filter_and_defaults(self):
         _, sound, subs, _ = media.inspect(info(audio('deu'), sub('deu', 'Forced'),
             sub('ita', codec='dvd_subtitle'), sub('de', hearing_impaired=True), sub('ger'), sub('hin')))
-        self.assertEqual([s['i'] for s in subs], [0, 2, 3, 4])
+        self.assertEqual([s['i'] for s in subs], [0, 1, 2, 3, 4])
         self.assertEqual(media.default_sub(subs, sound[0]), -1)
         self.assertEqual(media.default_sub(subs, sound[0], 'de'), 3)
         self.assertEqual(media.default_sub(subs, sound[0], 'hi'), 4)
         self.assertEqual(media.default_sub(subs, sound[0], 'es'), -1)
         self.assertEqual(media.default_sub(subs[:1], sound[0], 'de'), 0)
-        self.assertTrue(subs[0]['forced'] and subs[1]['sdh'])
+        self.assertTrue(subs[0]['forced'] and subs[2]['sdh'])
 
     def growing(self, **caps):
         self.local()

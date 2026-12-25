@@ -12,7 +12,7 @@ The interface serves a viewer using a D-pad or pointer from across the room. The
 * The detail screen leads with artwork, titles, metadata, synopsis, credits and actions. Play or resume the exact episode in the built-in player. Keep details, My List, trailers, cast and similar titles available for titles outside the library. Only offer playback for a file in the library, even while it is arriving.
 * On the episode screen show upcoming dates on unaired episodes. Allow the remote to scroll through all episodes. Missing episodes have no play action. A season with other episodes available stays browsable.
 * Keep search controls stationary beside an independently scrollable grid. Lead Home with Continue Watching. My Spectre has My List, Continue Watching, Favorites and the library. Keep the original two-column cards for playback preferences, languages, TMDB and library folders. Show only folder names and the state of the TMDB connection. Never display a saved key.
-* The track drawer lists all audio and text tracks. The default audio is the original language and subtitles default to off. Use the playback server’s selection, including per-series choices. If the TV reorders the audio tracks and cannot identify one unambiguously, request the exact track from the server.
+* The track drawer lists all audio and subtitle tracks. The default audio is the original language and subtitles default to off. Use the playback server’s selection, including per-series choices. If the TV reorders the audio tracks and cannot identify one unambiguously, request the exact track from the server.
 
 ## Interaction
 

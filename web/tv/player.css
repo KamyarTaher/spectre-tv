@@ -116,11 +116,21 @@ body.watching #app { display: none; }
   -webkit-text-stroke: .04em #000; paint-order: stroke fill; pointer-events: none;
   transition: transform .18s var(--ease); z-index: 6;
 }
-#player.osd-on #p-subs { transform: translateY(-20vh); }
-#player.osd-on.scrubbing #p-subs { transform: translateY(-24vh); }
+/* Subtitles that are pictures: their whole frame, over the film. */
+#p-pics {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain;
+  pointer-events: none; transition: transform .18s var(--ease); z-index: 6;
+}
+#player.osd-on #p-subs, #player.osd-on #p-pics.low { transform: translateY(-20vh); }
+#player.osd-on.scrubbing #p-subs, #player.osd-on.scrubbing #p-pics.low { transform: translateY(-24vh); }
 #player.countdown-on #p-subs { width: calc(90% - 27rem); }
 #player.skip-on #p-subs { width: calc(90% - 16rem); }
 #player.drawer-open #p-subs { width: calc(90% - 45rem); transform: none; }
+/* Pictures cannot wrap: their frame shrinks to the room that is left. */
+#player.countdown-on #p-pics { width: calc(100% - 27rem); }
+#player.skip-on #p-pics { width: calc(100% - 16rem); }
+#player.drawer-open #p-pics { width: calc(100% - 45rem); }
+#player.drawer-open #p-pics.low { transform: none; }
 #player.subs-large #p-subs { font-size: 2.65rem; }
 #player:not(.osd-on) #p-osd, #player.drawer-open #p-osd { opacity: 0; visibility: hidden; transition: opacity .18s ease, visibility 0s .18s; }
 #player:not(.osd-on) { cursor: none; }
@@ -332,7 +342,8 @@ html:is(.is-touch,.is-desktop) {
   & #player.subs-large #p-subs { font-size: clamp(1.42rem, 3vw, 2.7rem); }
   & #player.skip-on #p-subs { right: calc(var(--safe-right) + var(--osd-x) + 17rem); }
   & #player.countdown-on #p-subs { right: calc(var(--safe-right) + var(--osd-x) + 27rem); }
-  & #player.drawer-open #p-subs { visibility: hidden; }
+  & #player.osd-on #p-pics.low { transform: translateY(calc(0px - var(--content-bottom) - var(--extra-space))); }
+  & #player.drawer-open :is(#p-subs,#p-pics) { visibility: hidden; }
   & #player :is(#p-skip,#p-countdown) {
     bottom: var(--content-bottom); right: calc(var(--safe-right) + var(--osd-x));
   }
@@ -377,6 +388,7 @@ html:is(.is-touch,.is-desktop) {
     & #player.skip-on { --extra-space: calc(var(--p-skip-height, 3.2rem) + .85rem); }
     & #player.countdown-on { --extra-space: calc(var(--p-countdown-height, 13rem) + .85rem); }
     & #player:is(.skip-on,.countdown-on) #p-subs { right: calc(var(--safe-right) + var(--osd-x)); }
+    & #player:is(.skip-on,.countdown-on) #p-pics { width: 100%; }
     & #player #p-prep-title .hero-title-text { font-size: 2rem; }
     & #p-error { padding: 1.5rem; font-size: 1rem; }
     & #p-error h2 { font-size: 1.35rem; }
