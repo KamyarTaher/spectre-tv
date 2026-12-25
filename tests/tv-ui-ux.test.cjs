@@ -142,7 +142,7 @@ test('the browse window mounts at most four shelves and preserves horizontal pos
   }
 });
 
-test('My Spectre keeps its own shelves and Settings contains the four configuration cards', () => {
+test('My Spectre keeps its own shelves and Settings contains its configuration cards', () => {
   const html = tv('index.html');
   const mylistBlock = html.split('id="view-mylist"')[1].split('id="view-settings"')[0];
   const settingsBlock = html.split('id="view-settings"')[1].split('</main>')[0];
@@ -150,7 +150,8 @@ test('My Spectre keeps its own shelves and Settings contains the four configurat
   assert.ok(mylistBlock.includes('id="mylist-rows"'));
   assert.doesNotMatch(mylistBlock, /settings-card|view-title/);
   assert.deepEqual([...settingsBlock.matchAll(/<h2>(.*?)<\/h2>/g)].map(m => m[1]),
-    ['Playback', 'Languages', 'TMDB · Catalog', 'Library folders']);
+    ['Playback', 'Languages', 'TMDB · Catalog', 'Library folders', 'Add a torrent']);
+  assert.match(settingsBlock, /id="torrent-card" class="settings-card" hidden/);   // Only a module that takes torrents shows it.
 });
 
 test('v53 centers the floating browse bar and uses a single safe edge for Mac navigation, shelves and player', () => {
@@ -381,7 +382,7 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
     addEventListener() {}
   }
   const sandbox = {
-    document, Element, URLSearchParams, Blob, Image: FakeImage, loadRuntime, performance: {now}, location: {protocol: 'http:'},
+    document, Element, URLSearchParams, Blob, Image: FakeImage, loadRuntime, performance: {now}, location: {protocol: 'http:', origin: 'http://192.168.1.20:8092'},
     ...(abort ? {AbortController} : {}),
     ...(clock ? {Date: class extends Date { static now() { return clock(); } }} : {}),
     MutationObserver: class {
@@ -545,6 +546,76 @@ test('changing a language saves just that preference and keeps the other setting
   assert.deepEqual(s.requests.at(-1).body.prefs, {subtitle_language: 'es'});
   assert.equal(query('cfg-sub-pref').dataset.mode, 'es');
   assert.equal(query('cfg-audio-pref').dataset.mode, '');
+});
+
+test('Settings looks into a link, adds it, tells when it is in the library and lets a silent one go', async () => {
+  const link = 'magnet:?xt=urn:btih:' + 'a'.repeat(40);
+  const title = {media_type: 'movie', id: 9, title: 'Sintel', year: 2010, season: 0, episode: 0, progress: 0};
+  let added = [], downloader = 'running', failure;
+  const s = richSandbox({onFetch: async (path, options, body) => {
+    if (path === '/api/tv/config') return {config: {torrents: true, prefs: {}}};
+    if (path.endsWith('/remove')) { added = []; return {ok: true, removed: true}; }
+    assert.equal(path, '/api/tv/torrents');
+    if (failure) return {ok: false, error: failure};
+    if (!body) return {ok: true, downloader, added};
+    if (!body.add) return {ok: true, name: 'Sintel', titles: null, size: 0, here: false};
+    added = [{id: 'a1', name: 'Sintel', problem: '', titles: []}];
+    return {ok: true, id: 'a1', downloader, added};
+  }});
+  const query = id => s.document.querySelector('#' + id), message = () => query('cfg-torrent-msg').textContent;
+  const press = async (el = query('btn-torrent')) => { el.click(); await flush(); await flush(); };
+  s.ui.state.tab = 'settings';
+  s.ui.initSettingsHandlers();
+  await s.ui.loadSettingsView();
+  await flush();
+  assert.equal(query('torrent-card').hidden, false);
+  assert.equal(query('torrent-elsewhere').hidden, true);
+  await press();
+  assert.match(message(), /Paste a link/);
+  query('cfg-torrent').value = ' ' + link + ' ';
+  failure = 'This is not a magnet link.';
+  await press();
+  assert.equal(message(), failure);
+  assert.equal(query('btn-torrent').textContent, 'Look inside');
+  failure = '';
+  await press();
+  assert.deepEqual(s.requests.at(-1).body, {magnet: link});
+  assert.equal(query('btn-torrent').textContent, 'Add to the library');
+  query('cfg-torrent').oninput();
+  assert.equal(query('btn-torrent').textContent, 'Look inside', 'another link is looked into first');
+  await press();
+  await press();
+  assert.deepEqual(s.requests.at(-1).body, {magnet: link, add: true});
+  assert.equal(query('cfg-torrent').value, '');
+  const row = query('torrent-waiting').children[0];
+  assert.match(row.innerHTML, /Sintel.*Nobody has answered yet/);
+  await press(row.children.at(-1));
+  assert.equal(s.requests.at(-2).path, '/api/tv/torrents/a1/remove');
+  assert.equal(query('torrent-waiting').children.length, 0);
+
+  query('cfg-torrent').value = link;
+  await press();
+  await press();
+  added = [{id: 'a1', name: '', problem: '', titles: [title]}];
+  Array.from(s.timers.keys()).find(t => t.delay === 3000).fn();
+  await flush();
+  assert.match(message(), /In your library/);
+  assert.match(query('torrent-contents').innerHTML, /Sintel \(2010\)/);
+  assert.equal(query('torrent-contents').children.at(-1).innerHTML, 'Open');
+});
+
+test('the television names the address to open instead of asking for a link', async () => {
+  const s = richSandbox({webos: true, onFetch: async path => {
+    assert.equal(path, '/api/tv/config');
+    return {config: {torrents: true, prefs: {}}};
+  }});
+  s.ui.state.tab = 'settings';
+  s.ui.initSettingsHandlers();
+  await s.ui.loadSettingsView();
+  await flush();
+  assert.equal(s.document.querySelector('#torrent-form').hidden, true);
+  assert.equal(s.document.querySelector('#torrent-elsewhere').hidden, false);
+  assert.equal(s.document.querySelector('#torrent-elsewhere strong').textContent, 'http://192.168.1.20:8092');
 });
 
 test('Detail shows reactions directly on primary bar and tucks secondary actions into #detail-more-panel', () => {

@@ -17,6 +17,7 @@ from . import core, streamer, tv_library, tv_routes, tv_stream_media, tv_thumbs,
 from urllib.parse import urlsplit
 from .config import Settings
 MAX_BODY_SIZE = 16384
+TORRENT_BODY_SIZE = 6 * 1024**2    # A torrent file has 4 MiB at most, and a third more in Base64.
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 TV_CSP = ("default-src 'self'; img-src 'self' https://image.tmdb.org data:; "
           "style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src 'self' blob:; "
@@ -54,6 +55,8 @@ def install_handlers(app, listener_host):
                 origin and urlsplit(origin).netloc.lower() != request.host.lower()
             ):
                 abort(403)
+            if request.path == "/api/tv/torrents":
+                request.max_content_length = TORRENT_BODY_SIZE
             # sendBeacon sends the final playback position as a plain string.
             beacon = request.path == streamer.PREFIX + "stop" and request.mimetype == "text/plain"
             if request.content_length and not isinstance(request.get_json(force=beacon, silent=True), dict):
@@ -193,7 +196,7 @@ def main(source=None):
     sockets = {}
     servers = [
         create_server(app, host=settings.host, port=settings.port, threads=12,
-                      max_request_body_size=MAX_BODY_SIZE, map=sockets),
+                      max_request_body_size=TORRENT_BODY_SIZE, map=sockets),    # Flask holds the others to less.
     ]
     for server in servers:
         server.print_listen("Serving on http://{}:{}")

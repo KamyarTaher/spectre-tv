@@ -217,6 +217,13 @@ def downloads():
     return active
 
 
+def titles(adapter):
+    """What a source has in the library, by its own keys."""
+    return {entry.key: dict(media_type=entry.media_type, id=tid, title=entry.title, year=entry.year, season=entry.season,
+                            episode=entry.episode, progress=entry.progress)
+            for source, entry, _, tid in _entries.values() if source is adapter}
+
+
 def _files(key):
     with tv_db.tv_db() as c:
         files = c.execute("""SELECT file_path FROM tv_library WHERE media_type=? AND tmdb_id=?

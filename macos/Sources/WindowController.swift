@@ -631,4 +631,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
         return nil
     }
+
+    // Without this the page's "choose a file" does nothing.
+    func webView(_ webView: WKWebView,
+                 runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.begin { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
 }

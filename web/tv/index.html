@@ -17,7 +17,7 @@
   <script src="/tv/home.js?v=1"></script>
   <style>html,body,#launch{margin:0;background:#000}body.booting #app{opacity:0}#launch{position:fixed;inset:0;z-index:70;overflow:hidden}.launch-stage{position:absolute;left:50%;top:50%;width:max(100vw,177.777778vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%)}.launch-aura{position:absolute;left:16.666667%;top:0;width:66.666667%;height:86.666667%}.launch-emblem-wrap{position:absolute;left:37.5%;top:21.111111%;width:25%;height:44.444444%}.launch-emblem,.launch-wordmark{display:block;width:100%;height:100%;object-fit:contain}.launch-wordmark{position:absolute;left:37.5%;top:62.592593%;width:25%;height:6.666667%}</style>
   <link rel="icon" href="/tv/brand-icon.png">
-  <link rel="stylesheet" href="/tv/tv.css?v=77">
+  <link rel="stylesheet" href="/tv/tv.css?v=78">
   <link rel="stylesheet" href="/tv/player.css?v=57">
 </head>
 <body class="booting">
@@ -179,6 +179,23 @@
                 <button id="btn-scan" class="btn-secondary focusable" type="button">Scan library</button>
               </div>
               <div id="cfg-scan-msg" class="cfg-msg" role="status"></div>
+            </div>
+            <div id="torrent-card" class="settings-card" hidden>
+              <h2>Add a torrent</h2>
+              <p id="torrent-elsewhere" class="muted" hidden>On your phone or computer, open <strong></strong> and go to Settings.</p>
+              <div id="torrent-form">
+                <p class="muted">Paste a magnet link or choose a .torrent file. The film plays while it arrives.</p>
+                <label class="field-label" for="cfg-torrent">Magnet link</label>
+                <input id="cfg-torrent" class="text-input focusable" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="magnet:?xt=…">
+                <input id="cfg-torrent-file" type="file" hidden>
+                <div class="btn-row">
+                  <button id="btn-torrent" class="btn-primary focusable" type="button">Look inside</button>
+                  <button id="btn-torrent-file" class="btn-secondary focusable" type="button">Choose a file</button>
+                </div>
+              </div>
+              <div id="torrent-contents" class="torrent-contents"></div>
+              <div id="cfg-torrent-msg" class="cfg-msg" role="status"></div>
+              <div id="torrent-waiting"></div>
             </div>
           </div>
         </div>
@@ -343,6 +360,6 @@
     <aside id="p-drawer" aria-label="Audio &amp; subtitles" hidden></aside>
   </section>
   <script src="/tv/player.js?v=78"></script>
-  <script src="/tv/tv.js?v=85"></script>
+  <script src="/tv/tv.js?v=86"></script>
 </body>
 </html>

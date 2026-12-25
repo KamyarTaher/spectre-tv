@@ -37,6 +37,11 @@ def configure(config, adapter=None):
             logging.getLogger(__name__).warning('Source %s is unavailable (%s: %s)', name, type(exc).__name__, exc)
 
 
+def torrents():
+    """The source that Settings can give a torrent to, if one is on."""
+    return next((extra for _, extra in extras if extra.takes_torrents), None)
+
+
 def http_session(local, pool=4):
     sess = getattr(local, 'session', None)
     if sess is None:

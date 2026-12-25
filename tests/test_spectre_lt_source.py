@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -70,7 +71,7 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 @unittest.skipUnless(spectre_lt, "Install spectre-lt to run the optional source tests")
-class SocketSource(Fixture):
+class SocketFixture(Fixture):
     def setUp(self):
         super().setUp()
         self.magnet_hash = "c" * 40
@@ -119,6 +120,9 @@ class SocketSource(Fixture):
             return dict(ok=True, hash=h)
         if cmd == "set_throttle":
             return dict(ok=True)
+        if cmd == "remove_torrent":
+            self.active -= set(request["hashes"])
+            return dict(ok=True)
         h, index = request["hash"], request.get("file_index", 0)
         if cmd == "torrent_files":
             return dict(ok=True, files=self.rows[h])
@@ -141,6 +145,8 @@ class SocketSource(Fixture):
     def calls(self, command):
         return [c for c in self.server.calls if c["cmd"] == command]
 
+
+class SocketSource(SocketFixture):
     def test_file_and_magnet_share_the_folder_parser_and_do_not_attach_on_scan(self):
         (self.inputs / "pack.magnet").write_text(self.magnet + "\n")
         (self.inputs / "copy.torrent").write_bytes(self.raw)
@@ -323,6 +329,169 @@ class SocketSource(Fixture):
             with self.assertLogs("server.sources.spectre_lt", "WARNING"):
                 self.assertEqual(tv_library.scan(lookup=False), 1)
             self.assertFalse(tv_library.playable(key))
+
+
+class GivenInSettings(SocketFixture):
+    """A phone gives a torrent to the page of the server. Runs the real routes over the fixture's daemon."""
+
+    def setUp(self):
+        from server import app as server_app, core, tv_db, tv_library
+        from server.config import Settings
+
+        super().setUp()
+        self.file.unlink()
+        self.given = core.STATE / "torrents"
+        for target, name, value in ((tv_library, "_entries", {}), (tv_db, "_tv_initialized", set())):
+            replaced = patch.object(target, name, value)
+            replaced.start()
+            self.addCleanup(replaced.stop)
+        settings = Settings(movies=self.root / "movies", series=self.root / "series", state=core.STATE, host="0.0.0.0",
+                            tmdb=False)
+        for name in ("settings", "source", "extras"):
+            self.addCleanup(setattr, core, name, getattr(core, name))
+        self.app = server_app.create_app(settings)
+        self.source = core.torrents()
+        self.client = self.app.test_client()
+
+    def give(self, add=False, **body):
+        if "torrent" in body:
+            body["torrent"] = base64.b64encode(body["torrent"]).decode()
+        return self.client.post("/api/tv/torrents", json=dict(body, add=add))
+
+    def kept(self):
+        return sorted(path.name for path in self.given.iterdir()) if self.given.exists() else []
+
+    def test_a_file_is_shown_then_kept_then_in_the_library(self):
+        self.assertTrue(self.client.get("/api/tv/config").json["config"]["torrents"])
+        shown = self.give(torrent=self.raw).json
+        self.assertEqual((shown["titles"], shown["size"], shown["here"]),
+                         ([dict(media_type="movie", title="Sintel", year=2010, season=0, episode=0)], 8, False))
+        self.assertEqual((self.kept(), self.calls("claim")), ([], []))    # Looking is not taking.
+        reply = self.give(add=True, torrent=self.raw).json
+        self.assertEqual(self.kept(), [self.infohash + ".torrent"])
+        self.assertEqual((self.given / self.kept()[0]).stat().st_mode & 0o777, 0o600)
+        row, = reply["added"]
+        title, = row["titles"]
+        self.assertEqual((reply["id"], reply["downloader"], row["id"], title["title"], title["progress"]),
+                         (self.infohash, "running", self.infohash, "Sintel", 0.25))
+        self.assertEqual(self.client.get("/api/tv/downloads").json["active"][0]["tmdb_id"], title["id"])
+        self.assertEqual(self.give(torrent=self.raw).json["here"], True)
+        again = self.give(add=True, torrent=self.raw)
+        self.assertEqual((again.status_code, again.json["error"]), (400, "It is already in your library."))
+
+    def test_what_cannot_be_used_is_refused_in_plain_words_and_not_kept(self):
+        def torrent(name):
+            info = b"d6:lengthi8e4:name%d:%s12:piece lengthi16384e6:pieces20:%se" % (len(name), name, bytes(20))
+            return b"d4:info" + info + b"e"
+
+        for body, word in ((dict(torrent=b"<html>"), "not a torrent file"), (dict(torrent=torrent(b"song.flac")), "no film"),
+                           (dict(torrent=torrent(b"../../up.mkv")), "no film"), (dict(magnet="hello"), "not a magnet link"),
+                           (dict(magnet=self.magnet + "&dn=" + "\u00e9" * 9000), "not a magnet link"),
+                           (dict(magnet="http://192.168.1.1/a.torrent"), "address of a web page")):
+            for add in (False, True):
+                reply = self.give(add=add, **body)
+                self.assertEqual(reply.status_code, 400)
+                self.assertIn(word, reply.json["error"])
+        for raw in ('{"torrent": "%%%"}', '{"magnet": "magnet:?xt=urn:btih:' + "a" * 40 + '&dn=\\ud800"}'):
+            self.assertEqual(self.client.post("/api/tv/torrents", data=raw, content_type="application/json").status_code, 400)
+        for body in ({}, dict(magnet=1), dict(magnet=self.magnet, torrent="AAAA")):
+            self.assertEqual(self.client.post("/api/tv/torrents", json=body).status_code, 400)
+        self.assertEqual((self.kept(), self.calls("claim")), ([], []))
+        with patch("server.sources.spectre_lt.shutil.disk_usage", return_value=SimpleNamespace(free=7)):
+            self.assertIn("not enough room", self.give(add=True, torrent=self.raw).json["error"])
+        with patch("server.sources.spectre_lt.os.replace", side_effect=OSError):
+            self.assertIn("could not keep it", self.give(add=True, torrent=self.raw).json["error"])
+        self.assertEqual(self.kept(), [])
+
+    def test_only_this_page_may_give_one_and_only_here_a_body_is_large(self):
+        large = dict(torrent="A" * 100_000)
+        for headers in ({"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"}, {"Host": "evil.example"}):
+            reply = self.client.post("/api/tv/torrents", json=dict(magnet=self.magnet, add=True), headers=headers)
+            self.assertEqual(reply.status_code, 403)
+        form = self.client.post("/api/tv/torrents", data=dict(magnet=self.magnet, add="1"))
+        self.assertEqual(form.status_code, 400)    # What a form of another page could send.
+        self.assertEqual(self.client.post("/api/tv/torrents", json=large).status_code, 400)
+        self.assertEqual(self.client.post("/api/tv/progress", json=large).status_code, 413)
+        self.assertEqual(self.client.post("/api/tv/torrents", json=dict(torrent="A" * 7 * 1024**2)).status_code, 413)
+        self.assertEqual(self.kept(), [])
+
+    def test_a_link_waits_says_why_it_fails_and_can_be_taken_back(self):
+        link = self.magnet + "&dn=A+Show"
+        self.assertEqual({k: self.give(magnet=link).json[k] for k in ("name", "titles")}, dict(name="A Show", titles=None))
+        errors = ["Timed out waiting for magnet metadata", "Tracker rejection kill switch is active for t.example: no"]
+        real = self.server.respond
+        for error, problem in zip(errors, ("", "Its tracker does not accept this program.")):
+            self.server.respond = lambda q: dict(ok=False, error=error) if q["cmd"] == "claim" else real(q)
+            row, = self.give(add=True, magnet=link).json["added"]
+            self.assertEqual(row, dict(id=self.magnet_hash, name="A Show", problem=problem, titles=[]))
+        self.assertEqual(self.client.post(f"/api/tv/torrents/{self.magnet_hash}/remove", json={}).json["removed"], True)
+        self.assertEqual((self.kept(), self.client.get("/api/tv/torrents").json["added"]), ([], []))
+        self.assertEqual(self.calls("remove_torrent")[-1]["hashes"], [self.magnet_hash])
+        self.server.respond = real
+        row, = self.give(add=True, magnet=link).json["added"]
+        self.assertEqual([(t["title"], t["season"], t["episode"]) for t in row["titles"]], [("Show", 2, 3), ("Show", 2, 4)])
+        removed = self.client.post(f"/api/tv/torrents/{self.magnet_hash}/remove", json={}).json["removed"]
+        self.assertEqual((removed, self.kept()), (False, [self.magnet_hash + ".magnet"]))    # It is in the library.
+        for name in ("..%2F..%2Ftv.sqlite3", "tv", "0" * 40):
+            self.assertIn(self.client.post(f"/api/tv/torrents/{name}/remove", json={}).json.get("removed", False), (False,))
+
+    def test_the_file_takes_the_place_of_a_link_that_nobody_answers(self):
+        real = self.server.respond
+        self.server.respond = lambda q: dict(ok=False, error="Timed out") if q["cmd"] == "claim" and q.get("magnet") else real(q)
+        self.give(add=True, magnet="magnet:?xt=urn:btih:" + self.infohash)
+        self.assertEqual(self.kept(), [self.infohash + ".magnet"])
+        row, = self.give(add=True, torrent=self.raw).json["added"]
+        self.assertEqual((self.kept(), row["titles"][0]["title"]), ([self.infohash + ".torrent"], "Sintel"))
+
+    def test_a_film_is_never_deleted_only_what_holds_none(self):
+        self.give(add=True, torrent=self.raw)
+        self.source._videos, self.source.downloader = {}, "starting"    # The daemon has just come back.
+        self.assertEqual(self.give(add=True, torrent=self.raw).status_code, 200)
+        self.assertFalse(self.calls("remove_torrent"))
+        films = self.rows[self.infohash]
+        for rows, problem, deleted in (([dict(films[0], progress="?")], "It has stopped.", False),
+                                       ([dict(films[0], name="setup.exe")], "There is no film", True)):
+            self.rows[self.infohash] = rows
+            self.give(add=True, torrent=self.raw)
+            self.client.post("/api/tv/scan", json={})
+            row, = self.client.get("/api/tv/torrents").json["added"]
+            self.assertEqual((row["titles"], row["name"]), ([], "Sintel (2010).mkv"))
+            self.assertIn(problem, row["problem"])
+            self.assertTrue(self.client.post(f"/api/tv/torrents/{self.infohash}/remove", json={}).json["removed"])
+            self.assertEqual((self.calls("remove_torrent")[-1]["delete_files"], self.kept()), (deleted, []))
+
+    def test_a_link_beside_the_same_film_from_the_folder_takes_nothing_away(self):
+        real = self.server.respond
+        self.server.respond = lambda q: dict(ok=False, error="Timed out") if q["cmd"] == "claim" and q.get("magnet") else real(q)
+        self.give(add=True, magnet="magnet:?xt=urn:btih:" + self.infohash)
+        self.file.write_bytes(self.raw)
+        self.client.post("/api/tv/scan", json={})
+        row, = self.client.get("/api/tv/torrents").json["added"]
+        self.assertEqual([t["title"] for t in row["titles"]], ["Sintel"])    # Not "Nobody has answered yet".
+        self.client.post(f"/api/tv/torrents/{self.infohash}/remove", json={})
+        self.assertFalse(self.calls("remove_torrent"))
+
+    def test_the_files_of_a_torrent_that_another_program_gave_the_daemon_stay(self):
+        self.rows[self.infohash] = [dict(self.rows[self.infohash][0], name="album.flac")]
+        self.active.add(self.infohash)
+        self.give(add=True, magnet="magnet:?xt=urn:btih:" + self.infohash)
+        self.assertFalse(self.calls("claim"))
+        self.client.post(f"/api/tv/torrents/{self.infohash}/remove", json={})
+        self.assertFalse(any(call["delete_files"] for call in self.calls("remove_torrent")))
+
+    def test_without_the_daemon_it_is_kept_and_the_page_is_told(self):
+        self.sock.unlink()
+        with self.assertLogs("server.sources.spectre_lt", "WARNING"):
+            reply = self.give(add=True, torrent=self.raw).json
+        self.assertEqual((reply["ok"], reply["downloader"], self.kept()), (True, "away", [self.infohash + ".torrent"]))
+
+    def test_nothing_is_offered_without_a_source_that_takes_torrents(self):
+        from server import core
+
+        core.extras = []
+        self.assertFalse(self.client.get("/api/tv/config").json["config"]["torrents"])
+        self.assertEqual(self.client.get("/api/tv/torrents").status_code, 404)
+        self.assertEqual(self.give(add=True, torrent=self.raw).status_code, 404)
 
 
 @unittest.skipUnless(spectre_lt and lt, "Needs spectre-lt and the libtorrent Python bindings")

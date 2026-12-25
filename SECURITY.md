@@ -12,7 +12,7 @@ Keep vulnerability details out of public issues, pull requests and logs. If the 
 
 Spectre TV serves one trusted household. The Python listeners default to loopback. Docker Compose publishes only the API port on host loopback, with a bridge listener inside the container. Every listener checks the Host header. A loopback listener accepts loopback names only, any other one also accepts bare IP addresses, which a website cannot take over. All other names must be listed in `SPECTRE_ALLOWED_HOSTS`. The state directory is created for the server's user alone.
 
-Anyone who can reach the service can browse the library, play files and change shared history. Restrict access to trusted devices on a private LAN or through an authenticated proxy. Keep the service off the public internet. Source adapters, installed Spotlight code and the configured static directory are trusted. Review them before use.
+Anyone who can reach the service can browse the library, play files and change shared history. With spectre-lt on they can also add torrents. The server checks the file, names it itself and keeps it in its state directory. It never opens an address given in the page. The trackers and web seeds that a torrent names are contacted by the spectre-lt daemon, with libtorrent's protection against requests to local services. Restrict access to trusted devices on a private LAN or through an authenticated proxy. Keep the service off the public internet. Source adapters, installed Spotlight code and the configured static directory are trusted. Review them before use.
 
 Reports in scope include
 

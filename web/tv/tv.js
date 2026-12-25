@@ -3964,7 +3964,135 @@
     showLanguage($('#cfg-audio-pref'), prefs.audio_language || '', true);
     showLanguage($('#cfg-sub-pref'), prefs.subtitle_language || '', false);
     $('#cfg-size strong').textContent = prefs.subtitle_size === 'large' ? 'Large' : 'Normal';
+    $('#torrent-card').hidden = !cfg.torrents;
     invalidatePanels();
+  }
+
+  // Nobody types a magnet link with a remote: the television names the address to open elsewhere.
+  let torrent = null;     // What was looked into and can be added.
+  let torrentId = '';     // What was added and has no title yet.
+  let torrentTimer = null;
+  let torrentRows = '[]';
+  let torrentDownloader = 'running';
+
+  function torrentLines(titles) {
+    const lines = new Map();
+    for (const t of titles) {
+      const name = t.title + (t.year ? ` (${t.year})` : '');
+      const line = t.media_type === 'tv' ? `${name} · season ${t.season}` : name;
+      lines.set(line, (lines.get(line) || 0) + (t.media_type === 'tv' ? 1 : 0));
+    }
+    return Array.from(lines, ([line, n]) => line + (n ? ` · ${n} episode${n > 1 ? 's' : ''}` : ''));
+  }
+
+  function showTorrent(lines, text, ok) {
+    $('#torrent-contents').innerHTML = lines.map(line => `<p>${esc(line)}</p>`).join('');
+    $('#btn-torrent').textContent = torrent ? 'Add to the library' : 'Look inside';
+    settingsMessage('#cfg-torrent-msg', text, ok);
+    invalidatePanels();
+  }
+
+  async function lookIntoTorrent(body) {
+    torrent = null;
+    showTorrent([], 'Looking inside…');
+    const r = await api('/api/tv/torrents', {method: 'POST', body});
+    if (!r.ok) return showTorrent([], r.data.error, false);
+    const {titles, size, name, here} = r.data;
+    const lines = titles ? torrentLines(titles) : [name || 'A link without a name'];
+    if (here) return showTorrent(lines, 'It is already in your library.', true);
+    torrent = body;
+    showTorrent(lines, titles ? size < 1e9 ? `${Math.ceil(size / 1e6)} MB` : `${(size / 1e9).toFixed(1)} GB`
+      : 'A link only tells its name. What it holds appears once it is added.');
+  }
+
+  async function addTorrent() {
+    showTorrent([], 'Adding…');
+    const r = await api('/api/tv/torrents', {method: 'POST', body: {...torrent, add: true}});
+    if (!r.ok) return showTorrent([], r.data.error, false);
+    torrent = null;
+    torrentId = r.data.id;
+    $('#cfg-torrent').value = '';
+    showTorrent([], 'Added. Waiting for the first answer…');
+    renderTorrents(r.data);
+  }
+
+  function renderTorrents({added, downloader}) {
+    clearTimeout(torrentTimer);
+    if (state.tab !== 'settings') return;
+    const running = downloader === 'running';
+    if (downloader !== torrentDownloader) {
+      torrentDownloader = downloader;
+      settingsMessage('#cfg-torrent-msg', running ? '' : downloader === 'starting' ? 'The downloader is starting…'
+        : 'The downloader does not answer. The messages of the server say why.', downloader === 'away' ? false : null);
+    }
+    const arrived = added.find(row => row.id === torrentId && row.titles.length);
+    if (arrived) {
+      torrentId = '';
+      invalidateCatalog();
+      showTorrent(torrentLines(arrived.titles), '✓ In your library. It can be played while it arrives.', true);
+      $('#torrent-contents').appendChild(button('btn-secondary', 'Open', () => openDetail(arrived.titles[0])));
+    }
+    const waiting = running ? added.filter(row => !row.titles.length) : [];
+    const rows = JSON.stringify(waiting);
+    if (rows !== torrentRows) {
+      torrentRows = rows;
+      const list = $('#torrent-waiting');
+      const focused = list.contains(state.focusedEl);
+      list.replaceChildren();
+      for (const row of waiting) {
+        const line = document.createElement('div');
+        line.className = 'torrent-row';
+        line.innerHTML = `<p><strong>${esc(row.name || 'A link without a name')}</strong><br>${esc(row.problem || 'Nobody has answered yet. Spectre keeps trying.')}</p>`;
+        line.appendChild(button('btn-secondary', 'Remove', b => runBusy(b, async () => {
+          const r = await api(`/api/tv/torrents/${row.id}/remove`, {method: 'POST', body: {}});
+          if (!r.ok) return showTorrent([], r.data.error, false);
+          if (row.id === torrentId) { torrentId = ''; showTorrent([], ''); }
+          await loadTorrents();
+        })));
+        list.appendChild(line);
+      }
+      if (focused) setFocus($('#btn-torrent'), false);
+      invalidatePanels();
+    }
+    if (waiting.length || (!running && added.length)) torrentTimer = setTimeout(loadTorrents, 3000);
+  }
+
+  async function loadTorrents() {
+    clearTimeout(torrentTimer);
+    if (webos || state.tab !== 'settings' || !state.config?.torrents) return;
+    const r = document.hidden ? null : await api('/api/tv/torrents', {retry: false});
+    if (r?.ok) renderTorrents(r.data);
+    else torrentTimer = setTimeout(loadTorrents, 3000);
+  }
+
+  function initTorrentCard() {
+    $('#torrent-form').hidden = webos;
+    $('#torrent-elsewhere').hidden = !webos;
+    $('#torrent-elsewhere strong').textContent = location.origin;
+    if (webos) return;
+    const link = $('#cfg-torrent'), file = $('#cfg-torrent-file'), go = $('#btn-torrent');
+    link.oninput = () => { if (torrent) { torrent = null; showTorrent([], ''); } };
+    go.onclick = () => runBusy(go, async () => {
+      const magnet = link.value.trim();
+      if (torrent) return addTorrent();
+      if (!magnet) return showTorrent([], 'Paste a link or choose a file first.', false);
+      return lookIntoTorrent({magnet});
+    });
+    $('#btn-torrent-file').onclick = () => file.click();
+    file.onchange = () => runBusy(go, async () => {
+      const chosen = file.files[0];
+      if (!chosen) return;
+      link.value = '';
+      const url = chosen.size > 4194304 ? '' : await new Promise(resolve => {   // The most the server takes.
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.readAsDataURL(chosen);
+      });
+      file.value = '';     // The same file can be chosen again.
+      const data = url.split(',')[1];
+      torrent = null;
+      return data ? lookIntoTorrent({torrent: data}) : showTorrent([], 'This is not a torrent file.', false);
+    });
   }
 
   async function loadSettingsView() {
@@ -3975,6 +4103,7 @@
     if (page !== state.page || state.tab !== 'settings' || state.prefsEdited || writes !== settingsWrites) return;
     if (!r.ok || !r.data.config) return showToast('Settings unavailable.', 'err');
     applySettings(state.config = r.data.config);
+    loadTorrents();
   }
 
   // Serialize changes from rapid remote clicks. Send just the changed preference,
@@ -4018,6 +4147,7 @@
     };
     bindLanguages(true);
     bindLanguages(false);
+    initTorrentCard();
     const save = $('#btn-save-tmdb');
     save.onclick = () => runBusy(save, async () => {
       const field = $('#cfg-tmdb');

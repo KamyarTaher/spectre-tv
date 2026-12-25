@@ -235,7 +235,7 @@ def set_secrets(updates):
 
 
 def config_summary():
-    return dict(tmdb=bool(get_secret('tmdb_api_key')), prefs=get_prefs(),
+    return dict(tmdb=bool(get_secret('tmdb_api_key')), prefs=get_prefs(), torrents=core.torrents() is not None,
                 folders={'movies': core.settings.movies.name, 'series': core.settings.series.name})
 
 
