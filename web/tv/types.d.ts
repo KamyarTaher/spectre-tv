@@ -411,12 +411,17 @@ interface SpectreEarlyAnswer {
   answer: Promise<Response | void>;
 }
 
+interface SpectreAndroidApp {
+  postMessage(text: string): void;
+  onmessage: ((event: {data: string}) => void) | null;
+}
+
 interface Window {
   spectrePlayerShutdown?: () => Promise<void>;
   spectreMac?: SpectreMacBridge;
   spectreAndroid?: SpectreAndroid;
   /** Put there by the app, for the page of the chosen server only. */
-  spectreAndroidApp?: {postMessage(text: string): void; onmessage: ((event: {data: string}) => void) | null};
+  spectreAndroidApp?: SpectreAndroidApp;
   spectreIntro?: SpectreIntroController & {finish?: () => void};
   spectreHome?: SpectreEarlyAnswer | null;
   WebKitPlaybackTargetAvailabilityEvent?: unknown;
