@@ -56,8 +56,9 @@ MAX_SKEW_SCAN_BYTES = 1024 * 1024
 # timestamps can exceed this, so retain the fixed TS grid on very long files.
 MAX_EXPLICIT_TS_CUTS = 12_000
 # Bump when PROBE_ENTRIES gains a field a lane decision reads: version 3 added extradata_size
-# (empty hvcC), after video bit rate and Dolby Vision compatibility. Older entries are probed again.
-PROBE_VERSION = 4
+# (empty hvcC), after video bit rate and Dolby Vision compatibility. Version 5 added the start
+# time, which places picture subtitles in a transport stream. Older entries are probed again.
+PROBE_VERSION = 5
 PROBE_ENTRIES = (
     'format=duration,start_time:stream=codec_type,codec_name,codec_tag_string,channels,pix_fmt,profile,width,height,'
     'color_transfer,bit_rate,extradata_size'
@@ -97,7 +98,7 @@ def subtitle_page(stream, after, *, complete=False):
     count = 0
     last_start = None
     group_offset = len(result)
-    while len(result) < 256 * 1024:
+    while len(result) < 4 * MAX_CUE_BYTES:      # Only a damaged file has more than that at one moment.
         pos_before = stream.tell()
         cue = bytearray()
         while True:
@@ -127,7 +128,8 @@ def subtitle_page(stream, after, *, complete=False):
             return bytes(result), offset
         if ts is not None and ts > after:
             if ts != last_start:
-                if count >= 150:
+                # Never between two of the same start: the client asks for what comes after that moment.
+                if count >= 150 or len(result) >= 256 * 1024:
                     stream.seek(pos_before)
                     break
                 group_offset = len(result)
@@ -153,7 +155,7 @@ def terminate(proc, *, fast_kill=False):
                 proc.wait(timeout=0.6)
         except subprocess.TimeoutExpired:
             pass
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):       # macOS refuses when only a dead one is left.
             pass
         # Also what the process has started: tv_pictures.py ends at once, its FFmpeg may still wait for the film.
         try:
@@ -1584,7 +1586,7 @@ class Media:
             else:
                 self.times = times if lane == 'B' else [0]
                 if lane == 'C':
-                    self.times = list(range(0, math.ceil(self.duration), LOCAL_C_GRID))
+                    self.times = fixed_grid(0, self.duration)
             self.folder = self.directory / f'v{self.variant}'
             self.folder.mkdir()
             root = f'/api/tv/stream/m/{self.sid}/v{self.variant}/'
@@ -1916,10 +1918,14 @@ class Media:
                 raise ValueError('Unknown subtitle track')
             path = self.directory / 'sub.vtt'
             # FFmpeg paces itself on the lines it reads, and they are far apart: after its first burst it may be hardly
-            # faster than the film. A viewer who jumped past it would wait for minutes.
-            jumped = (not self.progressive and self.sub_proc is not None and self.sub_proc.poll() is None
-                      and pos > self.sub_start + SUB_AHEAD + time.monotonic() - self.sub_began)
-            need_restart = idx != self.sub_id or pos < self.sub_start or jumped
+            # faster than the film. A viewer who jumped past it would wait for minutes. A film that still arrives has a
+            # shorter burst (48 s), and only one that can be read from anywhere has a better place to start.
+            ahead = SUB_AHEAD if not self.progressive else 40 if self.random_seek else math.inf
+            jumped = (self.sub_proc is not None and self.sub_proc.poll() is None
+                      and pos > self.sub_start + ahead + time.monotonic() - self.sub_began)
+            # The picture may start a little before the place it was asked for: not a jump back.
+            slack = 2 if self.progressive and self.random_seek else 0
+            need_restart = idx != self.sub_id or pos < self.sub_start - slack or jumped
             if need_restart:
                 old_sub = self.sub_proc
                 self.sub_proc = None
@@ -1936,7 +1942,7 @@ class Media:
         with self.lock:
             self.check(variant)
             path = self.directory / 'sub.vtt'
-            if idx != self.sub_id or pos < self.sub_start:
+            if idx != self.sub_id or pos < self.sub_start - slack:
                 if self.sub_proc is not None:
                     # Another concurrent subtitle call raced in while we terminated old_sub.
                     self._clear_sub()
@@ -1944,7 +1950,8 @@ class Media:
                 if self.progressive and not self.random_seek:
                     self.sub_start = 0
                 elif self.progressive and self.random_seek:
-                    self.sub_start = max(0, pos - 2)
+                    # Not before the picture: a piece that only the subtitles want comes after all of its own.
+                    self.sub_start = pos
                 else:
                     self.sub_start = max(0, pos - 60)
                 picture = next((s['codec'] for s in self.subs if s['i'] == idx and s.get('picture')), '')
@@ -2129,7 +2136,7 @@ class Media:
                         log.info('Local segment ready sid=%s mode=%s seg=%d spawn=%.3fs first_cut=%.3fs',
                                  self.sid[:8], self.play['mode'], i, t_spawned, time.monotonic() - started)
                     return path.open('rb')
-                if rc == 0 and self.progressive:
+                if rc == 0 and (self.progressive or self._produced()[0] >= self.run_start):
                     return None
                 if rc is not None:
                     raise OSError('Could not decode video')

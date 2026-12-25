@@ -810,7 +810,7 @@ html:is(.is-desktop,.is-touch) .pointer #trailer-toggle { background: white; col
 .cfg-msg:empty { display: none; }
 .torrent-contents { max-height: 14rem; overflow-y: auto; margin-top: .5rem; }
 .settings-card .torrent-contents p { color: var(--soft); margin-bottom: .2rem; }
-.torrent-contents button { margin-top: .4rem; }
+.torrent-contents button { margin: .1rem 0 .5rem; }
 .torrent-row { display: flex; align-items: center; justify-content: space-between; gap: .85rem; margin-top: .65rem; }
 .torrent-row p { min-width: 0; margin: 0; color: var(--muted); }
 .torrent-row button, .torrent-contents button { flex: none; min-height: 2.55rem; font-size: 1rem; padding: .5rem 1rem; }

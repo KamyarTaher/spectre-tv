@@ -1005,6 +1005,7 @@
         if (input) {
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
           if (el.id === 'search-input') runSearch(el.value, true);
+          else if (el.id === 'cfg-torrent' && !torrent) $('#btn-torrent').click();
         } else if (el.matches('input')) el.focus({ preventScroll: true });
         else el.click();
       } else if (!input && state.tab === 'search' && scope.id === 'app'
@@ -3975,6 +3976,10 @@
   let torrentRows = '[]';
   let torrentDownloader = 'running';
 
+  // "Part 2" comes before "Part 10".
+  const inOrder = titles => titles.slice().sort((a, b) =>
+    a.title.localeCompare(b.title, 'en', {numeric: true}) || a.season - b.season || a.episode - b.episode);
+
   function torrentLines(titles) {
     const lines = new Map();
     for (const t of titles) {
@@ -3998,7 +4003,7 @@
     const r = await api('/api/tv/torrents', {method: 'POST', body});
     if (!r.ok) return showTorrent([], r.data.error, false);
     const {titles, size, name, here} = r.data;
-    const lines = titles ? torrentLines(titles) : [name || 'A link without a name'];
+    const lines = titles ? torrentLines(inOrder(titles)) : [name || 'A link without a name'];
     if (here) return showTorrent(lines, 'It is already in your library.', true);
     torrent = body;
     showTorrent(lines, titles ? size < 1e9 ? `${Math.ceil(size / 1e6)} MB` : `${(size / 1e9).toFixed(1)} GB`
@@ -4011,6 +4016,7 @@
     if (!r.ok) return showTorrent([], r.data.error, false);
     torrent = null;
     torrentId = r.data.id;
+    invalidateCatalog();    // Whoever has left the page by now finds the film all the same.
     $('#cfg-torrent').value = '';
     showTorrent([], 'Added. Waiting for the first answer…');
     renderTorrents(r.data);
@@ -4022,15 +4028,18 @@
     const running = downloader === 'running';
     if (downloader !== torrentDownloader) {
       torrentDownloader = downloader;
-      settingsMessage('#cfg-torrent-msg', running ? '' : downloader === 'starting' ? 'The downloader is starting…'
+      if (!running || $('#cfg-torrent-msg').textContent.startsWith('The downloader')) settingsMessage('#cfg-torrent-msg', running ? '' : downloader === 'starting' ? 'The downloader is starting…'
         : 'The downloader does not answer. The messages of the server say why.', downloader === 'away' ? false : null);
     }
     const arrived = added.find(row => row.id === torrentId && row.titles.length);
     if (arrived) {
       torrentId = '';
       invalidateCatalog();
-      showTorrent(torrentLines(arrived.titles), '✓ In your library. It can be played while it arrives.', true);
-      $('#torrent-contents').appendChild(button('btn-secondary', 'Open', () => openDetail(arrived.titles[0])));
+      if (!torrent) {     // Otherwise another one is looked into by now, and the card is about that.
+        const titles = inOrder(arrived.titles), contents = $('#torrent-contents');
+        showTorrent(torrentLines(titles), '✓ In your library. It can be played while it arrives.', true);
+        contents.insertBefore(button('btn-secondary', 'Open', () => openDetail(titles[0])), contents.firstChild);
+      }
     }
     const waiting = running ? added.filter(row => !row.titles.length) : [];
     const rows = JSON.stringify(waiting);
@@ -4054,7 +4063,7 @@
       if (focused) setFocus($('#btn-torrent'), false);
       invalidatePanels();
     }
-    if (waiting.length || (!running && added.length)) torrentTimer = setTimeout(loadTorrents, 3000);
+    if (waiting.length || !running) torrentTimer = setTimeout(loadTorrents, 3000);
   }
 
   async function loadTorrents() {
@@ -4083,14 +4092,18 @@
       const chosen = file.files[0];
       if (!chosen) return;
       link.value = '';
-      const url = chosen.size > 4194304 ? '' : await new Promise(resolve => {   // The most the server takes.
+      torrent = null;
+      if (chosen.size > 4194304) {     // The most the server takes.
+        file.value = '';
+        return showTorrent([], 'This torrent file is too large. Spectre takes up to 4 MB.', false);
+      }
+      const url = await new Promise(resolve => {
         const reader = new FileReader();
         reader.onloadend = () => resolve(String(reader.result || ''));
         reader.readAsDataURL(chosen);
       });
       file.value = '';     // The same file can be chosen again.
       const data = url.split(',')[1];
-      torrent = null;
       return data ? lookIntoTorrent({torrent: data}) : showTorrent([], 'This is not a torrent file.', false);
     });
   }

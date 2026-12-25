@@ -1,6 +1,7 @@
 """Videos supplied by the household through a local spectre-lt daemon."""
 
 import base64
+import contextlib
 from dataclasses import dataclass, replace
 import importlib.util
 import logging
@@ -23,6 +24,7 @@ from .base import Refused, Source, file_identity
 log = logging.getLogger(__name__)
 NO_VIDEO = "There is no film or episode in it."
 STOPPED = "It has stopped. The messages of the server say more."
+TOO_LARGE = "This torrent file is too large. Spectre takes up to 4 MB."
 TOO_NEW = "It is made for BitTorrent v2 only, which Spectre cannot play yet."
 
 
@@ -42,6 +44,11 @@ def create_source():
     return SpectreLTSource(Path(folder).expanduser().resolve(), config, spectre_lt, core.STATE / "torrents")
 
 
+def _plain(name):
+    """Without the unseen marks, some of which turn the reading direction. libtorrent leaves out the same ones on the disk."""
+    return re.sub("[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]", "", name)
+
+
 def _video(name):
     if not isinstance(name, str) or "\\" in name or "\0" in name:
         return False
@@ -54,6 +61,7 @@ def _video(name):
 
 def _title(name, modified):
     """The library's entry for one file of a torrent, None for what is no film and no episode."""
+    name = _plain(name) if isinstance(name, str) else name
     if not _video(name):
         return None
     relative = Path(name)
@@ -69,6 +77,10 @@ def _problem(error):
     if "BitTorrent v2" in error:
         return TOO_NEW
     return "It could not be opened. The messages of the server say more."
+
+
+def _size(size, rounded):
+    return f"{rounded(size / 1e6)} MB" if size < 1e9 else f"{rounded(size / 1e8) / 10:.1f} GB"
 
 
 def _number(info, name):
@@ -87,6 +99,7 @@ class _Video:
     index: int
     name: str
     size: int
+    ids: tuple[str, ...]    # Every hash it is known by. The daemon lists a torrent by one of them.
 
     def checked_path(self, meta, root):
         """A sparse file may already have its final size. Only the daemon can mark it complete."""
@@ -119,7 +132,7 @@ class SpectreLTSource(Source):
         self.rpc = client.RpcClient(config.sock_path)
         self._videos = {}
         self._problems = {}
-        self._claimed = set()    # What this server gave the daemon itself. Only its files may go with it.
+        self._ids = {}    # The hashes in each file of both folders.
         self._turn = threading.RLock()    # A scan never claims again what is being taken back.
         self._offline = False
         self._rate = ""    # Unknown: an earlier server may have left its own.
@@ -166,10 +179,28 @@ class SpectreLTSource(Source):
         return info, meta["ids"], dict(torrent_b64=base64.b64encode(data).decode("ascii"), file_name=name,
                                        file_index=_number(meta["info"], name))
 
-    def _entries(self, path, info, infohash):
+    def _ours(self, ids):
+        """Whether this server gave the daemon the torrent, before a restart too: for Settings, or a link from the folder. Nothing else is taken out of it."""
+        return any((self.given / (h + ".claimed")).exists() for h in ids)
+
+    def _claim(self, path, ids, request):
+        mark = self.given / (ids[0] + ".claimed") if (path.parent == self.given or "magnet" in request) and not self._ours(ids) else None
+        if mark:
+            with contextlib.suppress(OSError):
+                self.given.mkdir(mode=0o700, parents=True, exist_ok=True)
+                mark.touch(0o600)
+        claim = self.rpc.call("claim", intent="play", **request)
+        if mark and not claim.get("ok") and _problem(str(claim.get("error"))):
+            mark.unlink(missing_ok=True)    # Refused. A link that still waits is in the daemon.
+        return claim
+
+    def _entries(self, path, info, infohash, ids):
         files = self.rpc.call("torrent_files", hash=infohash).get("files", ())
         if files:    # Until one of them shows.
             self._problems[path] = STOPPED if any(_title(row.get("name"), 0) for row in files) else NO_VIDEO
+            useless = [row["index"] for row in files if row.get("priority")]
+            if self._problems[path] == NO_VIDEO and useless and path.parent == self.given and self._ours(ids):
+                self.rpc.call("file_prio", hash=infohash, ids=useless, priority=0)    # Nothing more of it is needed.
         for row in files:
             try:
                 name, index, size = row["name"], int(row["index"]), int(row["size"])
@@ -181,7 +212,7 @@ class SpectreLTSource(Source):
                 if not meta.get("ok") and meta.get("error") == "absent":
                     # Select the rest of a pack once. Opening it promotes only the chosen episode.
                     meta = self.rpc.call("select_file", intent="prefetch", **target)
-                video = _Video(path, file_identity(info), infohash, index, name, size)
+                video = _Video(path, file_identity(info), infohash, index, name, size, tuple(ids))
                 media = video.checked_path(meta, self.root)
                 progress = float(row["progress"])
                 if not math.isfinite(progress):
@@ -206,48 +237,54 @@ class SpectreLTSource(Source):
     def _scan(self):
         """Publish one snapshot. A repeated scan never takes the cursor away from a live reader."""
         folders = [folder for folder in dict.fromkeys((self.folder, self.given)) if folder.is_dir()]
-        if not folders:
-            self._videos = {}
-            return
         videos, entries, seen = {}, [], set()
-        self._problems = {}
+        before, self._problems = self._problems, {}
         try:
             inputs = [path for folder in folders for path in sorted(folder.iterdir())]
         except OSError:
             self._videos = {}
             return
+        inputs.sort(key=lambda path: path.suffix.lower() == ".magnet")    # A file knows every hash of its torrent, a link may name one.
         try:
             health = self.rpc.call("health", timeout=1)
             if not health.get("ok"):
                 raise OSError
             active = set(health.get("hashes", ()))
             # Only retain identities, never the descriptor contents. The catalog polls every few seconds.
-            known = {(v.descriptor, v.identity): v.infohash for v in self._videos.values()
-                     if v.infohash in active}
+            known = {(v.descriptor, v.identity): v for v in self._videos.values() if v.infohash in active}
+            self._ids = {}
             for path in inputs:
                 if path.name.startswith(".") or path.suffix.lower() not in (".torrent", ".magnet"):
                     continue
                 try:
                     info = path.lstat()
-                    infohash = known.get((path, file_identity(info)))
-                    if infohash:
-                        ids = [infohash]
+                    video = known.get((path, file_identity(info)))
+                    if video:
+                        infohash, ids, request = video.infohash, video.ids, {}
                     else:
                         info, ids, request = self._descriptor(path)
                         infohash = next((h for h in ids if h in active), None)
                 except (OSError, ValueError, TypeError, KeyError):
                     continue
+                self._ids[path] = ids
                 if seen.intersection(ids):
                     continue
+                if (infohash and "torrent_b64" in request and self._ours(ids)
+                        and (answer := self.rpc.call("torrent_files", hash=infohash)).get("ok") and answer.get("files") == []):
+                    # A link that nobody has answered holds its place. The file knows what the link still asks for.
+                    if before.get(path):
+                        self._problems[path] = before[path]    # Refused last time, and the link was given back.
+                        continue
+                    self.rpc.call("remove_torrent", hashes=[infohash], delete_files=False)
+                    infohash = None
                 if not infohash:
-                    self._claimed.update(ids)
-                    claim = self.rpc.call("claim", intent="play", **request)
+                    claim = self._claim(path, ids, request)
                     if not claim.get("ok") or claim.get("hash") not in ids:
                         self._problems[path] = _problem(str(claim.get("error")))
                         continue
                     infohash = claim["hash"]
                 seen.update(ids)
-                for entry, video in self._entries(path, info, infohash):
+                for entry, video in self._entries(path, info, infohash, ids):
                     if entry.key not in videos:
                         entries.append(entry)
                         videos[entry.key] = video
@@ -266,6 +303,9 @@ class SpectreLTSource(Source):
         self._videos = videos
         yield from entries
 
+    def _here(self, ids):
+        return any(not set(ids).isdisjoint(video.ids) for video in self._videos.values())
+
     def check(self, torrent=b"", magnet=""):
         """What somebody gave in Settings. Nothing is kept or downloaded yet, and no address in it is asked."""
         if magnet:
@@ -277,8 +317,12 @@ class SpectreLTSource(Source):
                     raise ValueError
             except ValueError:
                 raise Refused("This is not a magnet link. One begins with magnet:?xt=") from None
-            found = dict(name=(parse_qs(urlsplit(magnet).query).get("dn") or [""])[0][:200], titles=None, size=0)
+            if all(any(len(long) == 64 and long.startswith(h) for long in ids) for h in ids):
+                raise Refused(TOO_NEW)
+            found = dict(name=_plain((parse_qs(urlsplit(magnet).query).get("dn") or [""])[0])[:200], titles=None, size=0)
         else:
+            if len(torrent) > 4 * 1024**2:
+                raise Refused(TOO_LARGE)
             try:
                 meta = self.client.inspect(torrent)
             except ValueError:
@@ -291,23 +335,29 @@ class SpectreLTSource(Source):
             titles = [(entry, f["size"]) for f in files if (entry := _title(inside + f["name"], 0))]
             if not titles:
                 raise Refused(NO_VIDEO)
-            found = dict(name=meta["name"], titles=[entry for entry, _ in titles], size=sum(size for _, size in titles))
-        return dict(found, ids=ids, here=any(video.infohash in ids for video in self._videos.values()))
+            found = dict(name=_plain(meta["name"]), titles=[entry for entry, _ in titles], size=sum(size for _, size in titles))
+        return dict(found, ids=ids, here=self._here(ids))
 
     def add(self, torrent=b"", magnet=""):
         """Keep it beside what the person drops in the folder. The next scan finds it there."""
         found = self.check(torrent, magnet)
-        if found["here"]:
-            raise Refused("It is already in your library.")
-        try:
-            free = shutil.disk_usage(self.root).free
-        except OSError:
-            free = math.inf    # The daemon has not made its folder yet.
-        if found["size"] > free:
-            raise Refused(f"There is not enough room. It needs {found['size'] / 1e9:.1f} GB and {free / 1e9:.1f} GB are free.")
+        ids = found["ids"]
         with self._turn:
-            for old in found["ids"]:
-                self.forget(old)    # The file knows what an unanswered link still asks for.
+            if self._here(ids):    # Perhaps only since a moment ago.
+                raise Refused("It is already in your library.")
+            try:
+                free = shutil.disk_usage(self.root).free
+            except OSError:
+                free = math.inf    # The daemon has not made its folder yet.
+            if found["size"] > free:
+                raise Refused(f"There is not enough room. It needs {_size(found['size'], math.ceil)} and {_size(free, math.floor)} are free.")
+            if magnet:
+                for path in self._given_files():
+                    if path.suffix == ".torrent" and not {path.stem, *self._ids.get(path, ())}.isdisjoint(ids):
+                        return path.stem    # The file knows all that the link asks for.
+            for old in ids:
+                self.forget(old)
+            kept = self.given / (ids[0] + (".torrent" if torrent else ".magnet"))
             partial = None
             try:
                 self.given.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -315,12 +365,15 @@ class SpectreLTSource(Source):
                 fd, partial = tempfile.mkstemp(prefix=".", dir=self.given)
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(torrent or magnet.encode())
-                os.replace(partial, self.given / (found["ids"][0] + (".torrent" if torrent else ".magnet")))
+                os.replace(partial, kept)
+                for path in self._given_files():
+                    if path != kept and path.stem in ids:
+                        path.unlink(missing_ok=True)    # While the daemon is away nothing is forgotten above.
             except OSError:
                 if partial:
                     Path(partial).unlink(missing_ok=True)
                 raise Refused("The server could not keep it. Its disk may be full.") from None
-        return found["ids"][0]
+        return ids[0]
 
     def _given_files(self):
         return [path for path in self.given.glob("*.*") if path.suffix in (".torrent", ".magnet") and path.name[0] != "."]
@@ -333,7 +386,8 @@ class SpectreLTSource(Source):
     def _added(self):
         keys = {}
         for key, video in self._videos.items():
-            keys.setdefault(video.infohash, set()).add(key)
+            for ident in video.ids:
+                keys.setdefault(ident, set()).add(key)
         for path in self._given_files():
             row = dict(id=path.stem, keys=keys.get(path.stem, set()), name="", problem=self._problems.get(path, ""))
             if not row["keys"]:
@@ -347,19 +401,21 @@ class SpectreLTSource(Source):
             yield row
 
     def forget(self, ident):
-        """Take back what has led to no title. While the daemon is away nobody knows what has, and a film is never deleted."""
+        """Take back what has led to no title, out of the daemon too when it came from here. While the daemon is away nobody knows what has, and a film is never deleted."""
         with self._turn:
             files = [path for path in self._given_files() if path.stem == ident]
             if self.downloader != "running" or not files or any(v.descriptor in files for v in self._videos.values()):
                 return False
-            # The other folder may hold it too, and then its film is in the library.
-            if not any(video.infohash == ident for video in self._videos.values()):
-                useless = ident in self._claimed and all(self._problems.get(path) == NO_VIDEO for path in files)
+            ids = {ident}.union(*(self._ids.get(path, ()) for path in files))
+            # The other folder may hold it too, or another program, or another file under another hash. Then only the link goes.
+            alone = all(ids.isdisjoint(self._ids[path]) for path in self._ids if path not in files)
+            if alone and not self._here(ids) and self._ours(ids):
+                useless = all(self._problems.get(path) == NO_VIDEO for path in files)
                 try:
-                    self.rpc.call("remove_torrent", hashes=[ident], delete_files=useless)
+                    self.rpc.call("remove_torrent", hashes=sorted(ids), delete_files=useless)
                 except OSError:
                     raise Refused("The downloader of Spectre does not answer. Try again in a moment.") from None
-            for path in files:
+            for path in (*files, *(self.given / (h + ".claimed") for h in ids if alone)):
                 path.unlink(missing_ok=True)
             return True
 

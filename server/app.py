@@ -66,7 +66,7 @@ def install_handlers(app, listener_host):
     def headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Referrer-Policy"] = "same-origin"     # With none at all WebKit names no Origin either.
         if request.path.startswith("/tv/") and response.mimetype == "text/html":
             response.headers["Content-Security-Policy"] = TV_CSP
         elif request.path.lower() == "/tv/spotlights/worker.js":

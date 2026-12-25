@@ -404,6 +404,8 @@ html:is(.is-touch,.is-desktop) {
     & #p-scrub { height: 44px; }
     & #player #p-countdown { width: 18rem; padding: .55rem; }
     & #player.countdown-on #p-subs { right: calc(var(--safe-right) + 20rem); }
+    & #player.countdown-on #p-pics { width: calc(100% - 20rem); }
+    & #player.skip-on #p-pics { width: calc(100% - 16rem); }
     & #p-next-title, & #p-ready { display: none; }
     & #player #p-countdown button { padding: .28rem; margin-top: .2rem; }
     & #player #p-subs { font-size: 1.08rem; }

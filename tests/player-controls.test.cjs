@@ -593,7 +593,7 @@ test('stable device id is sent on open and 410 taken closes cleanly with clear m
 });
 
 async function domPlayerFixture({webos = false, userAgent = null, vtt = null, savedVolume = null,
-    audio = [], subs = [], audio_sel = 0, sub_sel = -1} = {}) {
+    audio = [], subs = [], audio_sel = 0, sub_sel = -1, Image = class { complete = true; naturalWidth = 1; }} = {}) {
   const byId = new Map(), requests = [], docEvents = {}, localStore = new Map();
   if (savedVolume != null) localStore.set('spectre_volume', String(savedVolume));
   function makeNode(tag = 'div', id = '') {
@@ -717,7 +717,7 @@ async function domPlayerFixture({webos = false, userAgent = null, vtt = null, sa
     window, document,
     navigator: {userAgent: userAgent || (webos ? 'Web0S' : 'Mozilla/5.0 Macintosh Chrome'), sendBeacon: () => true},
     crypto: require('node:crypto').webcrypto,
-    Image: class { complete = true; naturalWidth = 1; },
+    Image,
     clearTimeout() {}, clearInterval() {}, setInterval() {}, setTimeout() {},
     fetch: async url => {
       requests.push({url});
@@ -1251,6 +1251,27 @@ test('subtitles kept as pictures are painted once in their place, and leave when
   assert.deepEqual(f.painted.splice(0), [['LEFT', 100, 900, 200, 50], ['RIGHT', 1500, 900, 200, 50]]);
   f.at(21);                                                      // A wide film: 720 stored columns fill 1024.
   assert.deepEqual([f.canvas.width, f.canvas.height, f.painted.splice(0)], [1024, 576, [['DVD', 0, 400, 1024, 40]]]);
+});
+
+test('a picture that arrives while the film is paused is painted at once, and one without a frame is left out', async () => {
+  const images = [];
+  class Image { constructor() { this.complete = false; this.naturalWidth = 1; images.push(this); } }
+  const f = await domPlayerFixture({webos: true, Image, sub_sel: 0, subs: [{i: 0, picture: true}],
+    vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n0 0 10 10 0 0 NONE\n\n00:00:00.000 --> 00:00:02.000\n560 900 800 100 1920 1080 ONE\n\n'});
+  await f.openAndStart();
+  f.at(1);
+  assert.deepEqual(f.painted, []);
+  images.at(-1).complete = true;
+  images.at(-1).onload();
+  assert.deepEqual(f.painted, [['ONE', 560, 900, 800, 100]]);
+});
+
+test('on a phone held sideways picture subtitles leave the room of the skip button and the next-episode card', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../web/tv/player.css'), 'utf8');
+  const sideways = css.slice(css.indexOf('@media (max-height: 500px) and (orientation: landscape)'));
+  assert(css.lastIndexOf('#p-pics { width: 100%; }') < css.indexOf(sideways), 'the later rule wins');
+  assert.match(sideways, /#player\.countdown-on #p-pics \{ width: calc\(100% - 20rem\); \}/);
+  assert.match(sideways, /#player\.skip-on #p-pics \{ width: calc\(100% - 16rem\); \}/);
 });
 
 test('large subtitles enlarge a picture from its lower edge and keep it on the screen', async () => {

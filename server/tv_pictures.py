@@ -6,15 +6,23 @@ FFmpeg takes the packets out of the film and changes nothing. BEGIN is the time 
 zero, except in a transport stream. The text of a cue is
 "x y width height canvas-width canvas-height PNG-in-base64". Cues of the same start belong together."""
 from base64 import b64encode
+from contextlib import closing
 import os
+import signal
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
+# A film can come from anywhere. Whatever is in it, these keep the memory and the time bounded.
 MAX_FILE = 96 * 1024**2     # a long film with full sentences takes about 20 MiB
-MAX_CUE = 1024**2           # tv_stream_media.MAX_CUE_BYTES
+MAX_CUE = 1024**2           # all pictures of one moment; tv_stream_media.MAX_CUE_BYTES
 MAX_PIXELS = 4096 * 2304
+MAX_PACKET = 4 * 1024**2
+MAX_KEPT = 16 * 1024**2     # Blu-ray pictures of one epoch, still packed
+PACKET_SECONDS = 5          # of processor time for the pictures of one packet, which take milliseconds
+FILM_SECONDS = 600          # and for the whole film, which takes about ten
 UNKNOWN_SECONDS = 10        # a last picture that nothing takes away
 unpack = struct.unpack_from
 
@@ -31,13 +39,14 @@ def png(width, height, pixels, palette):
 
 def cue(x, y, width, height, pixels, palette, canvas):
     """The text of a cue, without the empty rows that many discs put around a line. None for an empty picture."""
+    checked(*canvas)
     drawn = pixels.translate(bytes(1 if i < len(palette) and palette[i][3] else 0 for i in range(256)))
     first, last = drawn.find(1) // width, drawn.rfind(1) // width
     if first < 0:
         return None
     image = png(width, last - first + 1, pixels[first * width:(last + 1) * width], palette)
     text = f'{x} {y + first} {width} {last - first + 1} {canvas[0]} {canvas[1]} {b64encode(image).decode()}'
-    return text if len(text) < MAX_CUE - 100 else None
+    return text
 
 
 def rgba(y, cr, cb, alpha, hd):
@@ -48,7 +57,7 @@ def rgba(y, cr, cb, alpha, hd):
 
 
 def checked(width, height):
-    if not 0 < width * height <= MAX_PIXELS:
+    if not (0 < width <= 4096 and 0 < height <= 4096 and width * height <= MAX_PIXELS):
         raise ValueError('picture size')
     return width * height
 
@@ -56,7 +65,7 @@ def checked(width, height):
 class Pgs:
     """Blu-ray. Palettes and pictures stay known within an epoch: a later set may only name them again."""
     def __init__(self):
-        self.palettes, self.objects = {}, {}
+        self.palettes, self.objects, self.kept = {}, {}, 0
 
     def __call__(self, data, _):
         at, shown, canvas, colours = 0, [], (1920, 1080), 0
@@ -66,8 +75,8 @@ class Pgs:
             if kind == 0x16:
                 *canvas, _, _, state, _, colours, count = unpack('>HHBHBBBB', body)
                 if state & 0xC0:
-                    self.palettes, self.objects = {}, {}
-                place = 11
+                    self.palettes, self.objects, self.kept = {}, {}, 0
+                place, shown = 11, []
                 for _ in range(count):
                     number, _, flags, x, y = unpack('>HBBHH', body, place)
                     crop = unpack('>HHHH', body, place + 8) if flags & 0x80 else None
@@ -79,18 +88,27 @@ class Pgs:
                     palette[i] = rgba(y, cr, cb, alpha, canvas[1] > 576)
             elif kind == 0x15:
                 number, _, part = unpack('>HBB', body)
+                self.kept += len(body)
+                if self.kept > MAX_KEPT:
+                    self.objects, self.kept = {}, len(body)
                 if part & 0x80:
                     self.objects[number] = (*unpack('>HH', body, 7), bytearray(body[11:]))
                 else:
                     self.objects[number][2].extend(body[4:])
-        pictures = []
+        pictures, room = [], MAX_PIXELS
         for number, x, y, crop in shown:
             if number not in self.objects or colours not in self.palettes:
                 continue            # Reading started in the middle of an epoch.
             width, height, runs = self.objects[number]
-            pixels = self.pixels(runs, width, checked(width, height))
+            room -= checked(width, height)
+            if room < 0:
+                raise ValueError('more pictures than a screen holds')
+            pixels = self.pixels(runs, width, width * height)
             if crop:
                 left, top, wide, high = crop
+                checked(wide, high)
+                if left + wide > width or top + high > height:
+                    raise ValueError('crop')
                 pixels = b''.join(pixels[(top + i) * width + left:(top + i) * width + left + wide] for i in range(high))
                 width, height = wide, high
             pictures.append((x, y, width, height, pixels, self.palettes[colours]))
@@ -118,8 +136,9 @@ class Dvd:
     """DVD, VobSub. A packet says itself when its picture goes away."""
     def __call__(self, data, head):
         lines = dict(line.split(b':', 1) for line in head.splitlines() if b':' in line)
-        canvas = [int(n) for n in lines.get(b'size', b'720x576').split(b'x')]
-        known = [int(c, 16) for c in lines.get(b'palette', b'').split(b',') if c.strip()]
+        wide, high = (int(n) for n in lines.get(b'size', b'720x576').split(b'x'))
+        canvas = wide, high
+        known = [int(c, 16) & 0xFFFFFF for c in lines.get(b'palette', b'').split(b',') if c.strip()]
         slots, alpha, box, fields, end = (0, 1, 2, 3), (0, 15, 15, 15), None, None, None
         at = unpack('>H', data, 2)[0]
         while True:
@@ -176,30 +195,39 @@ class Dvb:
                    for i in range(16)]}
 
     def __init__(self):
-        self.regions, self.colours, self.page, self.canvas = {}, {}, [], (720, 576)
+        self.regions, self.colours, self.page, self.canvas = {}, {}, {}, (720, 576)
 
-    def __call__(self, data, _):
+    def __call__(self, data, head):
         at, timeout = 2 if data[:2] == b'\x20\0' else 0, None
+        # The film names the page of this track and the one it shares with others. More may travel along.
+        pages = unpack('>HH', head) if len(head) == 4 or head and len(head) % 5 == 0 else None
         while at + 6 <= len(data) and data[at] == 0x0F:
-            kind, size = data[at + 1], unpack('>H', data, at + 4)[0]
+            kind, page, size = unpack('>BHH', data, at + 1)
             body, at = data[at + 6:at + 6 + size], at + 6 + size
+            if pages and page not in pages:
+                continue
             if kind == 0x14:
                 self.canvas = [n + 1 for n in unpack('>HH', body, 1)]
             elif kind == 0x10:
                 timeout = body[0]
                 if body[1] & 0x0C:
                     self.regions, self.colours = {}, {}
-                self.page = [(i, x, y) for i, _, x, y in struct.iter_unpack('>BBHH', body[2:])]
+                self.page = {i: (x, y) for i, _, x, y in struct.iter_unpack('>BBHH', body[2:])}
             elif kind == 0x11:
                 number, flags, width, height, depth, clut, fill8, fill = unpack('>BBHHBBBB', body)
                 depth = 1 << (depth >> 2 & 7)
+                if depth not in (2, 4, 8):
+                    raise ValueError('depth')
                 old = self.regions.get(number)
                 if flags & 8 or not old or old[:3] != [width, height, depth]:
                     back = fill8 if depth == 8 else fill >> 4 if depth == 4 else fill >> 2 & 3
                     old = [width, height, depth, clut, bytearray(bytes((back,)) * checked(width, height)), []]
                     self.regions[number] = old
+                    if sum(len(region[4]) for region in self.regions.values()) > 2 * MAX_PIXELS:
+                        self.regions = {}
+                        raise ValueError('more regions than a screen holds')
                 old[3], old[5], place = clut, [], 10
-                while place + 6 <= len(body):
+                while place + 6 <= len(body) and len(old[5]) < 256:
                     item, x, y = unpack('>HHH', body, place)
                     old[5].append((item, x & 4095, y & 4095))
                     place += 8 if x >> 14 in (1, 2) else 6
@@ -215,7 +243,7 @@ class Dvb:
                                 self.draw(region, x, y, first)
                                 self.draw(region, x, y + 1, body[7 + top:7 + top + bottom] or first)
         pictures = []
-        for number, x, y in self.page:
+        for number, (x, y) in self.page.items():
             if number in self.regions:
                 width, height, depth, clut, pixels, _ = self.regions[number]
                 palette = self.colours.get((clut, depth)) or self.DEFAULT.get(depth) or [(n, n, n, 255 if n else 0) for n in range(256)]
@@ -240,16 +268,16 @@ class Dvb:
     @staticmethod
     def draw(region, left, y, data):
         width, height, depth, _, pixels, _ = region
-        bits, end = int.from_bytes(data, 'big'), len(data) * 8
+        at, end, data = 0, len(data) * 8, data + b'\0'
         maps = {(2, 4): (0, 7, 8, 15), (2, 8): (0, 0x77, 0x88, 0xFF), (4, 8): [n * 17 for n in range(16)]}
         x = left
 
         def take(n):
-            nonlocal end
-            end -= n
-            if end < 0:
+            nonlocal at
+            at += n
+            if at > end:
                 raise IndexError
-            return bits >> end & (1 << n) - 1
+            return int.from_bytes(data[at - n >> 3:(at - n >> 3) + 2], 'big') >> 16 - (at - n & 7) - n & (1 << n) - 1
 
         def runs(size):
             while True:
@@ -287,12 +315,14 @@ class Dvb:
                         return
                     yield length, take(8) if coloured else 0
 
-        while end >= 8:
+        while at + 8 <= end:
             kind = take(8)
             if kind == 0xF0:
                 x, y = left, y + 2
             elif kind in (0x10, 0x11, 0x12):
                 size = 2 << kind - 0x10
+                if size > depth:
+                    return
                 for length, value in runs(size):
                     if size < depth:
                         value = maps[size, depth][value]
@@ -300,12 +330,13 @@ class Dvb:
                     if y < height and x < stop:
                         pixels[y * width + x:y * width + stop] = bytes((value,)) * (stop - x)
                     x += length
-                end -= end % 8
+                at = at + 7 & ~7
             elif kind in (0x20, 0x21, 0x22):
                 key, size, count = {0x20: ((2, 4), 4, 4), 0x21: ((2, 8), 8, 4), 0x22: ((4, 8), 8, 16)}[kind]
                 maps[key] = [take(size) for _ in range(count)]
 
 
+NO_TIME = b'N/A', b'-9223372036854775808'
 DECODERS = {'hdmv_pgs_subtitle': Pgs, 'dvd_subtitle': Dvd, 'dvb_subtitle': Dvb}
 
 
@@ -321,18 +352,28 @@ def packets(command, codec, track):
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, pass_fds=[outer])
     os.close(outer)
     unit, head = 0, 0
-    with os.fdopen(inner, 'rb') as body, proc.stdout:
-        for line in proc.stdout:
-            if line.startswith(b'#tb'):
-                top, bottom = line.split()[-1].split(b'/')
-                unit = int(top) / int(bottom)
-            elif line.startswith(b'#extradata'):
-                head = int(line.split(b':')[1].split(b',')[0])
-            elif not line.startswith(b'#'):
-                _, _, start, length, size = line.split(b',')[:5]
-                data = body.read(int(size))
-                yield int(start) * unit, int(length) * unit, data[:head], data[head:]
-    if proc.wait():
+    try:
+        with os.fdopen(inner, 'rb') as body, proc.stdout:
+            for line in proc.stdout:
+                if line.startswith(b'#tb'):
+                    top, bottom = line.split()[-1].split(b'/')
+                    unit = int(top) / int(bottom)
+                elif line.startswith(b'#extradata'):
+                    head = int(line.split(b':')[1].split(b',')[0])
+                elif not line.startswith(b'#'):
+                    _, _, start, length, size = line.split(b',')[:5]
+                    data = body.read(min(int(size), MAX_PACKET))
+                    for left in range(int(size) - MAX_PACKET, 0, -MAX_PACKET):
+                        body.read(min(left, MAX_PACKET))
+                        data = b''
+                    if start.strip() not in NO_TIME:
+                        yield int(start) * unit, int(length) * unit, data[:head], data[head:]
+        code = proc.wait()
+    finally:
+        if proc.poll() is None:     # Nobody reads any more. It would wait for the rest of a film that still arrives.
+            proc.kill()
+            proc.wait()
+    if code:
         raise SystemExit(1)
 
 
@@ -341,25 +382,39 @@ def stamp(seconds):
     return f'{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}'
 
 
+def too_long(*_):
+    raise TimeoutError
+
+
 def main(codec, track, begin, output, *command):
     decode, held, written = DECODERS[codec](), None, 0
-    with open(output, 'wb', buffering=0) as out:
+    signal.signal(signal.SIGPROF, too_long)
+    with open(output, 'wb', buffering=0) as out, closing(packets(command, codec, track)) as film:
         def put(start, end, texts):
             page = ''.join(f'{stamp(start)} --> {stamp(end)}\n{t}\n\n' for t in texts if start >= 0 and end > start)
             return out.write(page.encode()) if page else 0      # At once: cues of one start are read together.
 
         out.write(b'WEBVTT\n\n')
-        for start, length, head, data in packets(command, codec, track):
+        for start, length, head, data in film:
             start -= float(begin)
             if held:
                 since, limit, texts = held
                 written, held = written + put(since, min(limit or start, start), texts), None
-            if written > MAX_FILE:
+            if written > MAX_FILE or time.process_time() > FILM_SECONDS:
                 break
+            texts, room = [], MAX_CUE - 100
             try:
-                canvas, pictures, end = decode(data, head)
-                texts = [t for p in pictures if (t := cue(*p, canvas))]
-            except (IndexError, KeyError, ValueError, struct.error):
+                signal.setitimer(signal.ITIMER_PROF, PACKET_SECONDS)
+                try:
+                    canvas, pictures, end = decode(data, head)
+                    for picture in pictures:
+                        text = cue(*picture, canvas) or ''
+                        room -= len(text)
+                        if text and room >= 0:
+                            texts.append(text)
+                finally:
+                    signal.setitimer(signal.ITIMER_PROF, 0)
+            except (IndexError, KeyError, ValueError, TimeoutError, struct.error):
                 continue            # A damaged picture must not cost the ones after it.
             end = end or length
             limit = start + end if 0 < end < 60 else None

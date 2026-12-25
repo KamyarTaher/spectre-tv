@@ -1295,7 +1295,7 @@ window.createSpectrePlayer = function (ui) {
     return text.trim();
   }
   async function subtitles(s) {
-    if (s.sub < 0 || !s.playingAt || Date.now() < s.subAfter || s.subRequest || s.cues.length > 60 || !s.play.sub_url ||
+    if (s.sub < 0 || !(s.playingAt || (video.paused && !s.wantResume && video.readyState >= 2)) || Date.now() < s.subAfter || s.subRequest || s.cues.length > 60 || !s.play.sub_url ||
         (s.cues.length && s.cues[s.cues.length - 1].end > current(s) + 120)) return;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const request = s.subRequest = {controller, timer: null};
@@ -1319,9 +1319,11 @@ window.createSpectrePlayer = function (ui) {
         s.after = Math.max(s.after, start);
         if (end <= pos - 4) continue;
         if (kind.picture) {
-          const parts = match[3].trim().split(' '), image = new Image();
+          const parts = match[3].trim().split(' '), image = new Image(), box = parts.slice(0, 6).map(Number);
+          if (!(box[4] > 0 && box[5] > 0)) continue;
+          image.onload = image.onerror = draw;      // While paused nothing else would paint it for a second.
           image.src = 'data:image/png;base64,' + parts[6];
-          s.cues.push({start, end, value: '', image, box: parts.slice(0, 6).map(Number)});
+          s.cues.push({start, end, value: '', image, box});
           continue;
         }
         const value = cleanCue(match[3], kind);

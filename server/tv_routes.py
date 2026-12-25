@@ -146,6 +146,7 @@ def tv_detail(media_type, tmdb_id):
     if media_type not in ('movie', 'tv'):
         return jsonify(ok=False, error='Invalid media type'), 400
     try:
+        tmdb_id = tv_library.current_id(media_type, tmdb_id)
         data = tv_catalog.get_details(media_type, tmdb_id)
         try:
             event = tv_catalog.detail_spotlight(media_type, tmdb_id, item=data)
@@ -312,14 +313,15 @@ def _torrent_source():
 def _added(source):
     """What came from Settings, with its titles in the library."""
     known = tv_library.titles(source)
-    return [dict(id=row['id'], name=row['name'], problem=row['problem'],
-                 titles=[known[key] for key in sorted(row['keys']) if key in known]) for row in source.added()]
+    added = [dict(id=row['id'], name=row['name'], problem=row['problem'],
+                  titles=[known[key] for key in sorted(row['keys']) if key in known]) for row in source.added()]
+    return dict(added=added, downloader=source.downloader)    # In this order: the list may wait for a scan that finds nobody.
 
 
 @tv_bp.get('/torrents')
 def tv_torrents():
     source = _torrent_source()
-    return jsonify(ok=True, downloader=source.downloader, added=_added(source))
+    return jsonify(ok=True, **_added(source))
 
 
 @tv_bp.post('/torrents')
@@ -328,11 +330,11 @@ def tv_torrents_give():
     source = _torrent_source()
     body = request.get_json(silent=True) or {}
     magnet, encoded = body.get('magnet') or '', body.get('torrent') or ''
-    if not isinstance(magnet, str) or not isinstance(encoded, str) or bool(magnet) == bool(encoded):
+    if not isinstance(magnet, str) or not isinstance(encoded, str) or bool(magnet := magnet.strip()) == bool(encoded):
         abort(400)
     try:
         try:
-            given = dict(magnet=magnet.strip()) if magnet else dict(torrent=base64.b64decode(encoded, validate=True))
+            given = dict(magnet=magnet) if magnet else dict(torrent=base64.b64decode(encoded, validate=True))
         except ValueError:
             given = dict(torrent=b'')
         if body.get('add') is not True:
@@ -345,7 +347,7 @@ def tv_torrents_give():
         return jsonify(ok=False, error=str(exc)), 400
     tv_library.scan(lookup=False, only_transfers=True)
     tv_library.changed.set()
-    return jsonify(ok=True, id=ident, downloader=source.downloader, added=_added(source))
+    return jsonify(ok=True, id=ident, **_added(source))
 
 
 @tv_bp.post('/torrents/<ident>/remove')

@@ -382,7 +382,7 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
     addEventListener() {}
   }
   const sandbox = {
-    document, Element, URLSearchParams, Blob, Image: FakeImage, loadRuntime, performance: {now}, location: {protocol: 'http:', origin: 'http://192.168.1.20:8092'},
+    document, Element, HTMLElement: Element, URLSearchParams, Blob, Image: FakeImage, loadRuntime, performance: {now}, location: {protocol: 'http:', origin: 'http://192.168.1.20:8092'},
     ...(abort ? {AbortController} : {}),
     ...(clock ? {Date: class extends Date { static now() { return clock(); } }} : {}),
     MutationObserver: class {
@@ -601,7 +601,122 @@ test('Settings looks into a link, adds it, tells when it is in the library and l
   await flush();
   assert.match(message(), /In your library/);
   assert.match(query('torrent-contents').innerHTML, /Sintel \(2010\)/);
-  assert.equal(query('torrent-contents').children.at(-1).innerHTML, 'Open');
+  assert.equal(query('torrent-contents').children[0].innerHTML, 'Open');
+});
+
+function torrentPage(answer) {
+  const s = richSandbox({onFetch: async (path, options, body) =>
+    path === '/api/tv/config' ? {config: {torrents: true, prefs: {}}} : answer(path, body)});
+  const query = id => s.document.querySelector('#' + id);
+  s.ui.state.tab = 'settings';
+  s.ui.initSettingsHandlers();
+  const poll = () => Array.from(s.timers.keys()).find(t => t.delay === 3000);
+  return {s, query, poll, press: async () => { query('btn-torrent').click(); await flush(); await flush(); },
+    later: async () => { const timer = poll(); s.timers.delete(timer); timer.fn(); await flush(); await flush(); }};
+}
+
+test('Settings asks again while the downloader starts, with nothing added too', async () => {
+  let downloader = 'starting';
+  const {s, query, press, later, poll} = torrentPage((path, body) =>
+    body ? {ok: true, name: 'A', titles: [], size: 2e6, here: false} : {ok: true, downloader, added: []});
+  await s.ui.loadSettingsView();
+  await flush();
+  assert.match(query('cfg-torrent-msg').textContent, /is starting/);
+  downloader = 'running';
+  await later();
+  assert.equal(query('cfg-torrent-msg').textContent, '');
+  assert.equal(poll(), undefined);
+  downloader = 'starting';
+  await s.ui.loadSettingsView();
+  await flush();
+  query('cfg-torrent').value = 'one';
+  await press();
+  downloader = 'running';
+  await later();
+  assert.equal(query('cfg-torrent-msg').textContent, '2 MB', 'what was looked into stays');
+});
+
+test('a film that arrives leaves the torrent that is looked into alone, and its films stand in order below Open', async () => {
+  const film = n => ({media_type: 'movie', id: n, title: 'Part ' + n, year: 2010, season: 0, episode: 0});
+  let added = [];
+  const {s, query, press, later} = torrentPage((path, body) => {
+    if (!body) return {ok: true, downloader: 'running', added};
+    if (!body.add) return {ok: true, name: body.magnet, titles: null, size: 0, here: false};
+    added = [{id: body.magnet, name: body.magnet, problem: '', titles: []}];
+    return {ok: true, id: body.magnet, downloader: 'running', added};
+  });
+  await s.ui.loadSettingsView();
+  query('cfg-torrent').value = 'one';
+  await press();
+  await press();
+  query('cfg-torrent').value = 'two';
+  await press();
+  const pack = [film(1), film(10), film(2)];
+  added = [{id: 'one', name: '', problem: '', titles: pack}, {id: 'x', name: 'waits', problem: '', titles: []}];
+  await later();
+  assert.match(query('torrent-contents').innerHTML, /two/);
+  assert.equal(query('btn-torrent').textContent, 'Add to the library');
+  await press();
+  added = [{id: 'two', name: '', problem: '', titles: pack}];
+  const contents = query('torrent-contents'), insert = contents.insertBefore;
+  let below;
+  contents.firstChild = 'the first name';
+  contents.insertBefore = (child, ref) => { below = ref; return insert(child, ref); };
+  await later();
+  assert.equal(below, 'the first name');
+  assert.match(query('torrent-contents').innerHTML, /Part 1 .*Part 2 .*Part 10 /);
+  assert.equal(query('torrent-contents').children[0].innerHTML, 'Open');
+});
+
+test('whoever leaves Settings while a film is added finds it in the catalog', async () => {
+  let answer, homes = 0;
+  const {s, query, press} = torrentPage((path, body) => {
+    if (path.startsWith('/api/tv/home')) { homes++; return {rows: []}; }
+    if (body?.add) return new Promise(resolve => { answer = resolve; });
+    return body ? {ok: true, name: 'A', titles: null, size: 0, here: false} : {ok: true, downloader: 'running', added: []};
+  });
+  await s.ui.loadSettingsView();
+  query('cfg-torrent').value = 'one';
+  await press();
+  await press();
+  s.ui.switchTab('movies');
+  await flush();
+  s.ui.switchTab('settings');
+  s.ui.switchTab('movies');
+  await flush();
+  const before = homes;
+  s.ui.switchTab('series');
+  answer({ok: true, id: 'one', downloader: 'running', added: []});
+  await flush();
+  await flush();
+  s.ui.switchTab('movies');
+  await flush();
+  assert.ok(homes > before + 1, 'the page from before the film is not shown again');
+});
+
+test('Enter in the link field looks inside, and a file that is too large is called so', async () => {
+  const {s, query} = torrentPage(() => ({ok: true, downloader: 'running', added: []}));
+  await s.ui.loadSettingsView();
+  s.ui.bindKeys();
+  const link = query('cfg-torrent');
+  link.matches = () => true;
+  link.blur = () => { s.document.activeElement = null; };
+  link.value = 'magnet:x';
+  query('app').appendChild(link);
+  s.ui.state.focusedEl = s.document.activeElement = link;
+  const looks = () => s.requests.filter(r => r.path === '/api/tv/torrents' && r.body).length;
+  const enter = async () => { s.events.keydown({key: 'Enter', keyCode: 13, preventDefault() {}}); await flush(); await flush(); };
+  await enter();
+  assert.deepEqual(s.requests.filter(r => r.body).map(r => r.body), [{magnet: 'magnet:x'}]);
+  s.document.activeElement = link;
+  await enter();
+  assert.equal(looks(), 1, 'Enter never adds what was only looked into');
+  const file = query('cfg-torrent-file');
+  file.files = [{size: 4194305}];
+  file.onchange();
+  await flush();
+  assert.match(query('cfg-torrent-msg').textContent, /too large/);
+  assert.equal(looks(), 1);
 });
 
 test('the television names the address to open instead of asking for a link', async () => {
