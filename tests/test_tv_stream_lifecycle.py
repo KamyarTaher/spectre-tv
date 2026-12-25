@@ -72,7 +72,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_direct_play_defers_mkv_tail_and_remux_reads_it_only_once(self):
         m = self.session().media
-        m.webos = True
+        m.screen = True
         m.suffix, m.url = '.mkv', str(self.path)
         m.subs = []
         m.video, m.duration, m.audio = dict(codec_name='hevc', profile='Main 10'), 24, []
@@ -95,7 +95,7 @@ class Lifecycle(unittest.TestCase):
         m.video = dict(codec_name='hevc', profile='Main 10')
         cues = [(0, 1), (600, 5), (602.5, 9), (640, 13)]
         with patch.object(media, 'mkv_cues', return_value=cues) as tail:
-            m.webos = True
+            m.screen = True
             for wanted, start in ((604, 602.5), (602.5, 602.5), (601, 600), (630, 630), (0.5, 0)):
                 play = m.select(wanted, -1, None)
                 self.assertEqual((play['mode'], play['start']), ('A', start), wanted)
@@ -104,7 +104,7 @@ class Lifecycle(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 m.keys(m.variant - 1)
         # A computer decodes its way there at once: the exact place.
-        m.webos, m.cues, m.cues_read = False, [], False
+        m.screen, m.cues, m.cues_read = False, [], False
         m.suffix, m.video = '.mp4', dict(codec_name='h264', pix_fmt='yuv420p')
         self.assertEqual(m.select(604, -1, None)['start'], 604)
         self.assertEqual(m.keys(m.variant), [])

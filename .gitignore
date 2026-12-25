@@ -11,3 +11,7 @@ output/
 macos/build/
 webos/build/
 .DS_Store
+androidtv/.gradle/
+androidtv/.kotlin/
+androidtv/build/
+androidtv/local.properties

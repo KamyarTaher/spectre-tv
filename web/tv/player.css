@@ -3,6 +3,8 @@ body.watching #app { display: none; }
 #player { background: #000; z-index: 60; font-size: 1.2rem; }
 #screen { object-fit: contain; background: #000; }
 #screen:focus { outline: none; }
+/* The Android TV app shows the film behind the page. */
+html.native-video, html.native-video body, html.native-video #player, html.native-video #screen { background: transparent; }
 #player button { display: inline-flex; align-items: center; justify-content: center; font-weight: 650; }
 #player svg { pointer-events: none; }
 #p-osd {

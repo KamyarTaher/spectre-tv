@@ -25,7 +25,7 @@ python3 webos/build_ipk.py
 
 Tests that use the public piece reader run when the optional spectre-lt client is installed. The fixtures use a local simulated daemon.
 
-For launcher changes on macOS, run `bash macos/build.sh`. For container changes, follow the [Compose quick start](README.md#docker-compose) and check `http://127.0.0.1:8092/api/health`.
+For launcher changes on macOS, run `bash macos/build.sh`. For the Android TV app, run `./gradlew testDebugUnitTest lintDebug assembleDebug` in `androidtv`. It needs Java 21 and the Android SDK. For container changes, follow the [Compose quick start](README.md#docker-compose) and check `http://127.0.0.1:8092/api/health`.
 
 ## Pull requests
 

@@ -56,6 +56,16 @@ docker compose up --build
 
 Visit [the TV page](http://127.0.0.1:8092/tv/). Compose mounts the library read-only and saves state in a named volume. The container runs as user 10001, who needs to be able to read your videos. Only the TV port is published on the host, on loopback. Use `docker compose down` to stop it.
 
+## On your television
+
+**Android TV and Google TV.** Download [spectre-tv-android.apk](https://github.com/KamyarTaher/spectre-tv/releases/latest/download/spectre-tv-android.apk) on the television, for example with the free Downloader app, and allow the installation when Android asks. At the first start, enter the address of your server, such as `192.168.1.20:8092`. The app plays a film as it is when the television can decode it. Otherwise the server converts the sound or the film.
+
+So far the app has run on Android's television emulators only. HDR, Dolby Vision, 4K and surround sound over HDMI have not been tested on a real television. If you try them, please [say how it went](https://github.com/KamyarTaher/spectre-tv/issues).
+
+**LG webOS.** The [webOS launcher](webos/) opens the same page.
+
+The television has to reach the server. Read [Security](SECURITY.md) before you change `SPECTRE_HOST`. Use the address in numbers, or add the name to `SPECTRE_ALLOWED_HOSTS`.
+
 ## Settings
 
 The TV settings control the opening sound, next episode, preferred audio and subtitle languages, and subtitle size. Audio defaults to the original track when tagged, then the file default. Subtitles start off. A track you choose for a series is remembered across its episodes.
@@ -104,7 +114,7 @@ docker compose -f docker-compose.yml -f docker-compose.downloads.yml up --build
 
 The Docker version includes the [native scheduler](https://github.com/KamyarTaher/spectre-lt#native-scheduler-recommended) of spectre-lt, which brings the picture sooner at the start and after a jump. On Debian and Ubuntu you can build it yourself.
 
-Open Settings on a phone or a computer, then paste a magnet link or choose a `.torrent` file. You see which films and episodes it holds before you add it. On an LG TV, Settings names the address to open.
+Open Settings on a phone or a computer, then paste a magnet link or choose a `.torrent` file. You see which films and episodes it holds before you add it. On a television, Settings names the address to open.
 
 You can also put `.torrent` files, or text files ending in `.magnet`, in the `torrents` folder. To try it, take one of Blender's open films.
 
@@ -129,7 +139,7 @@ Titles, posters, subtitles, history and the player then work as for any other fi
 
 ## What comes next
 
-An app for Android TV and Google TV is next, then other televisions. Phones, tablets and computers already work in their browser.
+Other televisions. Phones, tablets and computers already work in their browser.
 
 ## Playback and limits
 
@@ -137,7 +147,7 @@ Spectre serves compatible files directly with byte ranges. Otherwise it remuxes 
 
 The player supports two simultaneous viewing sessions. A title page can quietly prepare a local video before you press Play. Seeking previews appear after the server builds the thumbnail sheet. For a growing file, large jumps can take time while the required pieces arrive.
 
-The server has no sign-in. Anyone who can reach it can watch the videos, change the shared settings and history, and add torrents when spectre-lt is on. Keep it on loopback or restrict access to trusted devices through an authenticated proxy. See [Security](SECURITY.md) before connecting a TV on another device. The [webOS](webos/) and [Mac](macos/) launchers open the same TV page.
+The server has no sign-in. Anyone who can reach it can watch the videos, change the shared settings and history, and add torrents when spectre-lt is on. Keep it on loopback or restrict access to trusted devices through an authenticated proxy. See [Security](SECURITY.md) before connecting a TV on another device. The [webOS](webos/) and [Mac](macos/) launchers and the [Android TV](androidtv/) app open the same TV page.
 
 The first version of this repository kept its history in `library.sqlite3`. This one starts a new history and leaves that file alone.
 

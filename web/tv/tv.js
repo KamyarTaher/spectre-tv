@@ -6,12 +6,13 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   /** @param {ParentNode} [root] */
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const webos = !!window.webOSSystem || /Web0S|webOS/i.test(navigator.userAgent);
+  const android = window.spectreAndroid;
+  const television = !!window.webOSSystem || /Web0S|webOS/i.test(navigator.userAgent) || !!android;
   const coarse = window.matchMedia('(pointer: coarse)');
   function updateDeviceMode() {
     const classes = document.documentElement.classList;
-    classes.toggle('is-webos', webos);
-    if (webos) return;
+    classes.toggle('is-webos', television);
+    if (television) return;
     const touch = coarse.matches;
     const phone = window.innerWidth <= 760 || (touch && window.innerHeight <= 500);
     classes.toggle('is-touch', touch);
@@ -315,7 +316,7 @@
 
   let isCompactScreen = (window.innerWidth || 1920) <= 800;
   function kbHidden() {
-    return !webos || isCompactScreen;
+    return !television || isCompactScreen;
   }
 
   function closeMorePanel(refocusBtn = false) {
@@ -337,7 +338,7 @@
   function scrollEpisodeIntoView(list, row) {
     if (!list) return;
     if (row && list.firstElementChild) {
-      list.scrollTop = Math.max(0, row.offsetTop - list.firstElementChild.offsetTop - (webos ? 4 : 0));
+      list.scrollTop = Math.max(0, row.offsetTop - list.firstElementChild.offsetTop - (television ? 4 : 0));
     } else {
       list.scrollTop = 0;
     }
@@ -350,7 +351,7 @@
   function visible(el) {
     if (!el || !el.isConnected || el.disabled || el.closest('.hidden, [hidden]')) return false;
     if (el.classList && el.classList.contains('kb-key') && kbHidden()) return false;
-    if (state.tab === 'search' && el.closest(webos ? '#search-autocomplete' : '#search-suggest-bar')) return false;
+    if (state.tab === 'search' && el.closest(television ? '#search-autocomplete' : '#search-suggest-bar')) return false;
     return true;
   }
 
@@ -424,7 +425,7 @@
   }
 
   function alignFocus(el) {
-    if (!webos) {
+    if (!television) {
       el.scrollIntoView?.({block: 'nearest', inline: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth'});
       return;
     }
@@ -467,7 +468,7 @@
     if (!el.matches('input')) {
       if (document.activeElement !== el) el.focus({ preventScroll: true });
     } else if (document.activeElement !== el) {
-      if (!webos && el.id === 'search-input') el.focus({preventScroll: true});
+      if (!television && el.id === 'search-input') el.focus({preventScroll: true});
       else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     }
     if (prev && prev !== el) {
@@ -515,9 +516,9 @@
         if (el !== prev) previewSelection(el);
       }
     }
-    if (!webos && spotlight && el.dataset.nav === 'home' && scope === app) restorePremiere();
+    if (!television && spotlight && el.dataset.nav === 'home' && scope === app) restorePremiere();
     if (!el.dataset.nav && scope === app) state.lastContent = el;
-    if (scroll && (!el.dataset.nav || !webos)) alignFocus(el);
+    if (scroll && (!el.dataset.nav || !television)) alignFocus(el);
   }
 
   function firstContent() {
@@ -586,7 +587,7 @@
       const dest = row.catalog.shelves[row.index + (dir === 'up' ? -1 : 1)];
       if (!dest) {
         if (dir === 'up') {
-          if (spotlight && (!webos || restoreOnUp)) restorePremiere();
+          if (spotlight && (!television || restoreOnUp)) restorePremiere();
           else if (!spotlight || yielding) renderHero(el.media);
           return $('#hero-actions .focusable') || navCurrent();
         }
@@ -723,7 +724,7 @@
         if (state.tab !== el.dataset.nav) return switchTab(el.dataset.nav);
         if (isBrowse() && state.heroCard) {
           if (!spotlight) renderHero(state.heroCard.media);
-          else if (!webos) restorePremiere();
+          else if (!television) restorePremiere();
           return $('#hero-actions .focusable');
         }
         return firstContent();
@@ -740,9 +741,9 @@
     if (scope.id === 'detail-overlay') return detailTarget(scope, el, dir);
     if (state.tab === 'search') {
       const bar = $('#search-suggest-bar');
-      const barItems = webos && visible(bar) ? $$('.focusable', bar).filter(visible) : [];
+      const barItems = television && visible(bar) ? $$('.focusable', bar).filter(visible) : [];
       const origin = () => visible(state.searchOrigin) ? state.searchOrigin : searchDefaultFocus();
-      if (webos && el.closest('#search-suggest-bar')) {
+      if (television && el.closest('#search-suggest-bar')) {
         const idx = barItems.indexOf(el);
         if (dir === 'left') return barItems[idx - 1] || origin();
         if (dir === 'right') return barItems[idx + 1] || null;
@@ -797,7 +798,7 @@
     if (state.tab !== 'home') return switchTab('home');
     if (!state.focusedEl || !state.focusedEl.dataset.nav) return setFocus(navCurrent());
     if (state.tab !== 'home') return switchTab('home');
-    if (window.webOSSystem) {
+    if (window.webOSSystem || android) {
       pauseSpotlight(.07);
       $('#exit-overlay').classList.remove('hidden');
       setFocus($('#exit-cancel'));
@@ -808,7 +809,7 @@
   // a confirmation with playback, can close and reopen a layer in one turn.
   function bindHistory() {
     const history = window.history;
-    if (webos || !history?.pushState) return;
+    if (television || !history?.pushState) return;
     let depth = 0, unwinding = false, suspended = false;
     const detail = $('#detail-overlay'), more = $('#detail-more-panel');
     const level = () => (state.tab === 'home' ? 0 : 1) + Number(player.active) +
@@ -904,7 +905,7 @@
         setFocus(el, false);
       }
     }
-    if (webos) {
+    if (television) {
       document.addEventListener('mouseout', e => {
         if (dwellTarget && !dwellTarget.contains(e.relatedTarget)) cancelDwell();
       });
@@ -937,7 +938,7 @@
         if (onTrailerKey(e)) return;
       }
       const input = !!(document.activeElement && document.activeElement.matches && document.activeElement.matches('input:not([type="checkbox"])'));
-      if (!webos && !e.isComposing && !e.altKey &&
+      if (!television && !e.isComposing && !e.altKey &&
           (((e.metaKey || e.ctrlKey) && k?.toLowerCase() === 'f') || (!input && k === '/' && !e.metaKey && !e.ctrlKey))) {
         e.preventDefault();
         if (e.repeat) return;
@@ -1017,7 +1018,7 @@
     });
     document.addEventListener('mousemove', e => {
       if (!launchRevealed || player.active) return;
-      if (webos) return remoteHover(e);
+      if (television) return remoteHover(e);
       if (!e.movementX && !e.movementY && app.classList.contains('pointer')) return;
       if (trailer) moveTrailer(e);
       pointerTarget = e.target;
@@ -1054,7 +1055,7 @@
       e.stopImmediatePropagation();
       skipLaunch();
     }, true);
-    if (webos) document.addEventListener('wheel', e => {
+    if (television) document.addEventListener('wheel', e => {
       if (!launchRevealed || player.active || !(e.target instanceof Element)) return;
       const section = e.target.closest('.media-row');
       if (section && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
@@ -1081,7 +1082,7 @@
         if (origin) setFocus(fromHero ? origin : nextTarget(origin, e.deltaY > 0 ? 'down' : 'up', false));
       }
     }, { passive: false });
-    if (!webos) document.addEventListener('pointerdown', () => app.classList.add('pointer'), {passive: true});
+    if (!television) document.addEventListener('pointerdown', () => app.classList.add('pointer'), {passive: true});
     document.addEventListener('mousedown', e => {
       if (!launchRevealed || player.active || !(e.target instanceof Element)) return;
       const el = e.target.closest('.focusable');
@@ -1203,7 +1204,7 @@
     const poster = style === 'poster' || ranked;
     const src = poster ? item.poster || item.backdrop : item.episode_still || item.backdrop || item.poster;
     // A shelf slot is 334 px wide on the TV: w780 doubled the bytes and the memory for no visible gain.
-    const thumb = tmdbSize(src, poster ? 'w342' : item.episode_still || webos ? 'w500' : 'w780');
+    const thumb = tmdbSize(src, poster ? 'w342' : item.episode_still || television ? 'w500' : 'w780');
     const digits = ranked ? `<svg class="top10-num" viewBox="0 0 150 250" preserveAspectRatio="none" aria-hidden="true">
       <text x="75" y="236" text-anchor="middle" textLength="${num === 1 ? 112 : 142}" lengthAdjust="spacingAndGlyphs">${num}</text></svg>` : '';
     const cls = ranked ? 'card-top10-wrap' + (num === 10 ? ' ten' : '') : 'card card-' + style;
@@ -1274,8 +1275,8 @@
     const ratio = ranked ? 1.37 : poster ? 2 / 3 : 16 / 9;
     row.edge = edge;
     const space = width - 2 * edge;
-    const gap = webos ? Math.min(width * .012, height * .021) : Math.max(10, Math.min(1.15 * rem, width * .012));
-    if (webos) {
+    const gap = television ? Math.min(width * .012, height * .021) : Math.max(10, Math.min(1.15 * rem, width * .012));
+    if (television) {
       const maxHeight = row.catalog ? height * (poster || ranked ? .191 : .18) : width * (poster ? .157 : .104);
       row.columns = Math.max(1, Math.ceil((space + gap) / (maxHeight * ratio + gap)));
       row.stride = (space + gap) / row.columns;
@@ -1292,7 +1293,7 @@
     row.track.style.setProperty('--card-width', card + 'px');
     row.track.style.setProperty('--card-height', card / ratio + 'px');
     row.track.style.setProperty('--gap', gap + 'px');
-    if (webos) translateShelf(row, row.first);
+    if (television) translateShelf(row, row.first);
     else if (!deferScroll) {
       row.section.classList.add('at-start');
       row.section.classList.toggle('at-end', !row.max);
@@ -1349,7 +1350,7 @@
         }
       });
       row.max = Math.max(0, row.data.items.length - row.columns);
-      if (webos) {
+      if (television) {
         row.section.classList.toggle('at-end', !row.max && !row.data.has_more);
       } else if (row.frame?.isConnected) {
         row.section.classList.toggle('at-end', !row.data.has_more && row.frame.scrollLeft + row.frame.clientWidth >= row.frame.scrollWidth - 1);
@@ -1419,7 +1420,7 @@
 
   function alignShelf(el, scroll) {
     const row = el.shelf;
-    if (webos) {
+    if (television) {
       if (scroll && row.catalog) showWindow(row.catalog, row.index);
       const first = Math.min(el.column, Math.max(row.first, el.column - row.columns + 1));
       if (first !== row.first) translateShelf(row, first);
@@ -1440,11 +1441,11 @@
         <h2 class="row-title">${esc(title)}</h2>
       </div><div class="shelf-frame"><div class="row-track"></div></div>`;
     const row = { section, data, index, catalog, first: 0, track: $('.row-track', section),
-      frame: webos ? null : $('.shelf-frame', section) };
+      frame: television ? null : $('.shelf-frame', section) };
     section.shelf = row;
     sizeShelf(row, { layout });
     if (catalog) catalog.shelves.push(row);
-    if (!catalog || !webos) populate(row);
+    if (!catalog || !television) populate(row);
     if (row.frame) {
       let queued = false;
       row.frame.addEventListener('scroll', () => {
@@ -1465,7 +1466,7 @@
       arrow.setAttribute('aria-label', dir < 0 ? 'Previous titles' : 'Next titles');
       arrow.innerHTML = icon('next');
       arrow.onclick = () => {
-        if (!webos) {
+        if (!television) {
           maybeExtendShelf(row, row.first + row.columns * 2);
           row.frame.scrollBy({left: dir * row.columns * row.stride, behavior: reducedMotion.matches ? 'auto' : 'smooth'});
           return;
@@ -1494,7 +1495,7 @@
     nonEmpty.forEach((data, index) => {
       holder.appendChild(createShelfSection(data, index, catalog, layout));
     });
-    if (webos) showWindow(catalog, selected);
+    if (television) showWindow(catalog, selected);
     container.appendChild(holder);
     invalidatePanels();
     return catalog;
@@ -1510,7 +1511,7 @@
     for (const data of additions) {
       catalog.track.appendChild(createShelfSection(data, catalog.shelves.length, catalog, layout));
     }
-    if (webos) {
+    if (television) {
       const curIdx = catalog.index || 0;
       const end = Math.min(catalog.shelves.length, curIdx + 3);
       for (let i = startIndex; i < end; i++) populate(catalog.shelves[i]);
@@ -1519,14 +1520,14 @@
   }
 
   function resizeLayout() {
-    if (!webos) updateDeviceMode();
+    if (!television) updateDeviceMode();
     isCompactScreen = (window.innerWidth || 1920) <= 800;
     invalidatePanels();
     const shelves = Array.from($$('.media-row'), section => section.shelf).filter(Boolean);
     // Batch style writes first, then geometry reads, avoiding forced layout thrashing per shelf.
     const layout = shelfLayout();
-    for (const row of shelves) sizeShelf(row, { layout, deferScroll: !webos });
-    if (!webos) {
+    for (const row of shelves) sizeShelf(row, { layout, deferScroll: !television });
+    if (!television) {
       const metrics = shelves.filter(row => row.frame?.isConnected).map(row => {
         const {scrollLeft, clientWidth, scrollWidth} = row.frame;
         return {row, scrollLeft, clientWidth, scrollWidth};
@@ -1534,7 +1535,7 @@
       for (const m of metrics) syncShelfScroll(m.row, m);
     }
     const card = state.focusedEl && state.focusedEl.shelf ? state.focusedEl : state.heroCard;
-    if (card && card.isConnected && webos) alignShelf(card, true);
+    if (card && card.isConnected && television) alignShelf(card, true);
   }
   window.addEventListener('resize', resizeLayout);
 
@@ -1563,7 +1564,7 @@
     const source = item.backdrop_hd || item.backdrop || item.poster;
     const fullSize = (layer.id === 'hero-bg' || layer.id === 'detail-backdrop') &&
       source?.startsWith('https://image.tmdb.org/t/p/original/');
-    const original = fullSize && !webos;
+    const original = fullSize && !television;
     const src = original ? source : tmdbSize((fullSize && item.backdrop) || source, 'w1280');
     if (layer.dataset.src === src) return;
     if (!src) return clearScene(layer);
@@ -1603,7 +1604,7 @@
 
   function logoSource(item) {
     const small = tmdbSize(item.logo, 'w500');
-    return {small, src: !webos && item.logo.startsWith('https://image.tmdb.org/t/p/original/') ? item.logo : small};
+    return {small, src: !television && item.logo.startsWith('https://image.tmdb.org/t/p/original/') ? item.logo : small};
   }
 
   // The plain title only shows when there is no drawn one, or when that one is late: both in turn look like a flash.
@@ -1878,7 +1879,7 @@
     if (idleTimer) {
       const now = performance.now();
       idleDeadline = now + idleDelay;
-      if (webos) scene?.interact?.(now);
+      if (television) scene?.interact?.(now);
     }
   }
 
@@ -1952,7 +1953,7 @@
       displayAsleep = e.detail.asleep;
       displayChanged();
     });
-    if (webos) {
+    if (television) {
       window.addEventListener('blur', () => { windowBlurred = true; displayChanged(); });
       window.addEventListener('focus', () => { windowBlurred = false; displayChanged(); });
     }
@@ -1978,10 +1979,10 @@
   function restorePremiere() {
     const catalog = state.heroCard?.shelf?.catalog;
     if (catalog?.shelves.length) {
-      if (webos) showWindow(catalog, 0);
+      if (television) showWindow(catalog, 0);
       state.heroCard = catalog.shelves[0].track.firstElementChild;
     }
-    if (!webos) $('#view-browse').scrollTop = 0;
+    if (!television) $('#view-browse').scrollTop = 0;
     heroOutside = false;
     renderHero(spotlight.item);
   }
@@ -2047,9 +2048,9 @@
         scene = null;
         const id = ++generation;
         scene = runtime.mount({
-          ...host, isTV: webos, sharedAudio: true,
+          ...host, isTV: television, sharedAudio: true,
           isMobile: document.documentElement.classList.contains('is-mobile'), reducedMotion: reducedMotion.matches,
-          autoplay: webos || !!window.spectreMac?.isApp, prewarm: !launchRevealed,
+          autoplay: television || !!window.spectreMac?.isApp, prewarm: !launchRevealed,
           onMute: (muted, failed) => { if (id === generation) showMute(muted, failed); },
         });
       }
@@ -2078,9 +2079,9 @@
     if (initial) return;
     const actions = $('#hero-actions');
     const index = Array.from(actions.children).indexOf(state.focusedEl);
-    const browsing = state.focusedEl?.shelf || yielding || (state.hoverCard?.shelf && !webos);
+    const browsing = state.focusedEl?.shelf || yielding || (state.hoverCard?.shelf && !television);
     const atTop = !browsing && (state.heroItem === previous?.item ||
-      ((!webos || !previous || featured(state.heroItem)) && (index >= 0 || state.focusedEl?.dataset?.nav === 'home')));
+      ((!television || !previous || featured(state.heroItem)) && (index >= 0 || state.focusedEl?.dataset?.nav === 'home')));
     const item = atTop ? next?.item || state.heroCard?.media : state.heroItem;
     const needsUpdate = featured(state.heroItem) || (previous && state.heroItem &&
       mediaKey(previous.item) === mediaKey(state.heroItem));
@@ -2251,7 +2252,7 @@
     api, icon, title: renderTitle, toast: showToast,
     linkProbeDelay() {
       // The player's first probe can fire while the intro is still playing.
-      if (!launchRevealed && webos && spotlight) return spotlightDelay;
+      if (!launchRevealed && television && spotlight) return spotlightDelay;
       return probeAfter ? Math.max(0, probeAfter - performance.now()) : 0;
     },
     suspend() {
@@ -2464,7 +2465,7 @@
   function holdFocused(el) {
     clearTimeout(holdTimer);
     const item = state.currentDetail, main = el.id === 'detail-play';
-    if (!webos || !item || (!main && !el.episode)) return;
+    if (!television || !item || (!main && !el.episode)) return;
     const tv = item.media_type === 'tv';
     const season = tv ? main ? item.season_number || 1 : state.selectedSeason : undefined;
     const episode = tv ? main ? item.episode_number || 1 : el.episode.episode_number : undefined;
@@ -2746,7 +2747,7 @@
       invalidatePanels();
       if (open) {
         const first = $$('.focusable', more).find(visible);
-        if (first) setFocus(first, !webos);
+        if (first) setFocus(first, !television);
       } else {
         setFocus(moreBtn, false);
       }
@@ -2947,7 +2948,7 @@
     ov.classList.remove('hidden');
     // The strip of seasons is horizontal on a phone, and could not be measured while hidden.
     const season = $('.season-btn.active', $('#season-tabs')), strip = $('#season-tabs');
-    if (!webos && season) strip.scrollLeft = Math.max(0, season.offsetLeft - (strip.clientWidth - season.offsetWidth) / 2);
+    if (!television && season) strip.scrollLeft = Math.max(0, season.offsetLeft - (strip.clientWidth - season.offsetWidth) / 2);
     if ($('#episodes-backdrop')) paintScene($('#episodes-backdrop'), item);
     if ($('#episodes-show-title')) $('#episodes-show-title').textContent = item.title || '';
     if ($('#episodes-season-heading')) {
@@ -3187,7 +3188,7 @@
     const now = Date.now(), shown = $('#trailer-overlay').classList.contains('hud');
     if (!trailerFrom || now - trailerFrom.at > 600) trailerFrom = {x: e.clientX, y: e.clientY, at: now};
     const travel = Math.hypot(e.clientX - trailerFrom.x, e.clientY - trailerFrom.y);
-    if (travel < (webos ? (shown ? 24 : 60) : shown ? 4 : 12)) return;
+    if (travel < (television ? (shown ? 24 : 60) : shown ? 4 : 12)) return;
     trailerFrom = null;
     wakeTrailer();
   }
@@ -3303,7 +3304,7 @@
   }
 
   // Apple's players only take a file they can ask for piece by piece.
-  const playsArrivals = webos || /Chrome\/|Chromium|Edg\//.test(navigator.userAgent);
+  const playsArrivals = television || /Chrome\/|Chromium|Edg\//.test(navigator.userAgent);
   async function startTrailer(open, from = 0, whole = !playsArrivals) {
     const r = await askTrailer(open.item, whole ? 'ready' : 'started');
     if (trailer !== open) return;
@@ -3387,7 +3388,7 @@
       setFocus($('#trailer-toggle'), false);
       seekTrailer(under(e.clientX));
     };
-    if (webos) return;
+    if (television) return;
     bar.addEventListener('pointerdown', e => {
       if (e.button || !trailerLength()) return;
       bar.setPointerCapture(e.pointerId);
@@ -3540,14 +3541,14 @@
       clearSearchAutocomplete();
       return;
     }
-    const sugs = Array.isArray(suggestions) ? suggestions.slice(0, webos ? 6 : 4) : [];
-    const topTitles = !webos && Array.isArray(items) ? items.slice(0, 4) : [];
+    const sugs = Array.isArray(suggestions) ? suggestions.slice(0, television ? 6 : 4) : [];
+    const topTitles = !television && Array.isArray(items) ? items.slice(0, 4) : [];
     const hasAny = sugs.length > 0 || topTitles.length > 0;
     if (!hasAny) {
       clearSearchAutocomplete();
       return;
     }
-    if (!webos && qBox && qWrap) {
+    if (!television && qBox && qWrap) {
       qBox.replaceChildren();
       for (const sug of sugs) {
         const subHtml = sug.sub ? `<span class="suggest-tag">${esc(sug.sub)}</span>` : '';
@@ -3561,7 +3562,7 @@
       }
       qWrap.classList.toggle('hidden', !sugs.length);
     }
-    if (!webos && tBox && tWrap) {
+    if (!television && tBox && tWrap) {
       releaseImages(tBox);
       tBox.replaceChildren();
       for (const item of topTitles) {
@@ -3596,10 +3597,10 @@
         );
         bar.appendChild(btn);
       }
-      bar.classList.toggle('hidden', !webos || !sugs.length);
+      bar.classList.toggle('hidden', !television || !sugs.length);
     }
-    if (wrap) wrap.classList.toggle('hidden', webos);
-    if (genresWrap) genresWrap.classList.toggle('hidden', !webos);
+    if (wrap) wrap.classList.toggle('hidden', television);
+    if (genresWrap) genresWrap.classList.toggle('hidden', !television);
   }
 
   function renderRecentSearches() {
@@ -3680,7 +3681,7 @@
     if (state.searchCtrl) state.searchCtrl.abort();
     clearTimeout(state.searchTimer);
     ++state.searchSeq;
-    state.searchTimer = setTimeout(() => runSearch(q), webos ? 230 : 180);
+    state.searchTimer = setTimeout(() => runSearch(q), television ? 230 : 180);
   }
 
   async function runSearch(query, focusResults = false, genre = null) {
@@ -3847,7 +3848,7 @@
     myListStatus(primary.childElementCount || library.childElementCount ? null : 'empty');
     invalidatePanels();
     if (previous && resume) {
-      if (webos) translateShelf(resume, previous.first);
+      if (television) translateShelf(resume, previous.first);
       else {
         resume.frame.scrollLeft = left;
         syncShelfScroll(resume);
@@ -4068,17 +4069,17 @@
 
   async function loadTorrents() {
     clearTimeout(torrentTimer);
-    if (webos || state.tab !== 'settings' || !state.config?.torrents) return;
+    if (television || state.tab !== 'settings' || !state.config?.torrents) return;
     const r = document.hidden ? null : await api('/api/tv/torrents', {retry: false});
     if (r?.ok) renderTorrents(r.data);
     else torrentTimer = setTimeout(loadTorrents, 3000);
   }
 
   function initTorrentCard() {
-    $('#torrent-form').hidden = webos;
-    $('#torrent-elsewhere').hidden = !webos;
+    $('#torrent-form').hidden = television;
+    $('#torrent-elsewhere').hidden = !television;
     $('#torrent-elsewhere strong').textContent = location.origin;
-    if (webos) return;
+    if (television) return;
     const link = $('#cfg-torrent'), file = $('#cfg-torrent-file'), go = $('#btn-torrent');
     link.oninput = () => { if (torrent) { torrent = null; showTorrent([], ''); } };
     go.onclick = () => runBusy(go, async () => {
@@ -4177,6 +4178,11 @@
         if (state.tab === 'settings' && !state.prefsEdited) applySettings(state.config = r.data.config);
       }
     });
+    if (android) {
+      const change = $('#btn-server');
+      change.hidden = false;
+      change.onclick = android.changeServer;
+    }
     const scan = $('#btn-scan');
     scan.onclick = () => runBusy(scan, async () => {
       settingsMessage('#cfg-scan-msg', 'Scanning library…');
@@ -4216,7 +4222,7 @@
     // The boot watchdog handles a failed connection. On TV wait for eager
     // cards to decode; on desktop/mobile cap the wait so Home paints immediately.
     const all = Promise.all(tasks);
-    const settled = webos ? all : Promise.race([all, new Promise(resolve => setTimeout(resolve, 400))]);
+    const settled = television ? all : Promise.race([all, new Promise(resolve => setTimeout(resolve, 400))]);
     return settled.then(() => new Promise(resolve => requestAnimationFrame(resolve)));
   }
 
@@ -4247,7 +4253,7 @@
       const browse = $('#view-browse');
       const top = browse.scrollTop;
       const offsets = new Map();
-      if (!webos) {
+      if (!television) {
         for (const section of $$('#rows-container .media-row')) {
           offsets.set(section.shelf.data.id, section.shelf.frame.scrollLeft);
         }
@@ -4255,7 +4261,7 @@
       const catalog = renderRows($('#rows-container'), rows, index);
       if (!catalog) return;
       const dest = catalog.shelves[index];
-      if (!webos) {
+      if (!television) {
         browse.scrollTop = top;
         for (const shelf of catalog.shelves) {
           const offset = offsets.get(shelf.data.id);
@@ -4265,7 +4271,7 @@
       const same = origin && Array.from(dest.track.children).find(c => mediaKey(c.media) === mediaKey(origin.media)
         && c.media.episode_number === origin.media.episode_number && c.media.season_number === origin.media.season_number);
       state.heroCard = same || dest.track.firstElementChild;
-      if (state.focusedEl === origin) setFocus(state.heroCard, webos);
+      if (state.focusedEl === origin) setFocus(state.heroCard, television);
       else if (state.lastContent === origin) state.lastContent = state.heroCard;
     }, 450);
   }
@@ -4293,7 +4299,7 @@
     launchScene = null;
     $('#launch')?.remove();
     window.spectreMac?.notifyReady?.();
-    const defer = webos && (spotlight || detailSpotlight);
+    const defer = television && (spotlight || detailSpotlight);
     if (defer) probeAfter = performance.now() + spotlightDelay;
     if (spotlight || detailSpotlight) reconcileSpotlight();
     prewarmBrowseTabs(defer ? spotlightDelay : 2500);
@@ -4342,7 +4348,7 @@
 
   async function loadBrowseTab(tab, page) {
     const container = $('#rows-container');
-    if (!webos) $('#view-browse').scrollTop = 0;
+    if (!television) $('#view-browse').scrollTop = 0;
     const booting = !!$('#launch') && !launchRevealed;
     $('#hero').classList.add('hidden');
     $('#hero-actions').innerHTML = '';
@@ -4532,7 +4538,7 @@
 
   async function boot() {
     updateDeviceMode();
-    if (!webos) {
+    if (!television) {
       app.classList.add('pointer');
       const browse = $('#view-browse');
       browse.addEventListener('scroll', () => {
@@ -4605,9 +4611,9 @@
       e.target.remove();
     }, true);
     for (const b of $$('.nav-btn')) {
-      if (!webos && b.dataset.nav !== 'search') b.insertAdjacentHTML('afterbegin', icon(b.dataset.nav));
+      if (!television && b.dataset.nav !== 'search') b.insertAdjacentHTML('afterbegin', icon(b.dataset.nav));
       b.onclick = () => {
-        if (webos && spotlight && b.dataset.nav === 'home' && state.tab === 'home') {
+        if (television && spotlight && b.dataset.nav === 'home' && state.tab === 'home') {
           setFocus(b, false);
           restorePremiere();
         } else switchTab(b.dataset.nav);
@@ -4631,6 +4637,7 @@
     $('#exit-cancel').onclick = handleBack;
     $('#exit-confirm').onclick = () => {
       if (window.webOSSystem && window.webOSSystem.close) window.webOSSystem.close();
+      else if (android) android.exit();
       else window.close();
     };
     window.addEventListener('offline', () => showToast('Connection lost…', 'err', 6000));

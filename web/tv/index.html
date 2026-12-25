@@ -14,11 +14,11 @@
   <link rel="preconnect" href="https://image.tmdb.org">
   <title>Spectre TV</title>
   <!-- Request Home early so the first cards appear sooner on slow Wi-Fi. -->
-  <script src="/tv/home.js?v=1"></script>
+  <script src="/tv/home.js?v=2"></script>
   <style>html,body,#launch{margin:0;background:#000}body.booting #app{opacity:0}#launch{position:fixed;inset:0;z-index:70;overflow:hidden}.launch-stage{position:absolute;left:50%;top:50%;width:max(100vw,177.777778vh);height:max(100vh,56.25vw);transform:translate(-50%,-50%)}.launch-aura{position:absolute;left:16.666667%;top:0;width:66.666667%;height:86.666667%}.launch-emblem-wrap{position:absolute;left:37.5%;top:21.111111%;width:25%;height:44.444444%}.launch-emblem,.launch-wordmark{display:block;width:100%;height:100%;object-fit:contain}.launch-wordmark{position:absolute;left:37.5%;top:62.592593%;width:25%;height:6.666667%}</style>
   <link rel="icon" href="/tv/brand-icon.png">
-  <link rel="stylesheet" href="/tv/tv.css?v=79">
-  <link rel="stylesheet" href="/tv/player.css?v=59">
+  <link rel="stylesheet" href="/tv/tv.css?v=80">
+  <link rel="stylesheet" href="/tv/player.css?v=61">
 </head>
 <body class="booting">
   <div id="launch" aria-hidden="true">
@@ -177,6 +177,7 @@
               <p class="field-label">Series <strong id="cfg-series"></strong></p>
               <div class="btn-row">
                 <button id="btn-scan" class="btn-secondary focusable" type="button">Scan library</button>
+                <button id="btn-server" class="btn-secondary focusable" type="button" hidden>Change server</button>
               </div>
               <div id="cfg-scan-msg" class="cfg-msg" role="status"></div>
             </div>
@@ -360,7 +361,8 @@
     <div id="p-toast" role="status" hidden></div>
     <aside id="p-drawer" aria-label="Audio &amp; subtitles" hidden></aside>
   </section>
-  <script src="/tv/player.js?v=80"></script>
-  <script src="/tv/tv.js?v=87"></script>
+  <script src="/tv/android.js?v=3"></script>
+  <script src="/tv/player.js?v=82"></script>
+  <script src="/tv/tv.js?v=89"></script>
 </body>
 </html>

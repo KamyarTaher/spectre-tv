@@ -20,6 +20,7 @@ import time
 from functools import lru_cache
 import glob
 from pathlib import Path
+from typing import NamedTuple
 from iso639 import Lang
 from iso639.exceptions import InvalidLanguageValue
 
@@ -33,7 +34,30 @@ PICTURES = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}    # drawn by t
 SUBTITLE_FILES = {".ass", ".srt", ".ssa", ".vtt"}
 MAX_SUBTITLE_BYTES = 8 * 1024**2
 
-WEBOS_AUDIO = {'ac3', 'eac3', 'aac'}
+
+
+class Screen(NamedTuple):
+    """What a television's own player shows without conversion."""
+    video: dict             # codec: widest picture. hevc10 and vp9_10 are those with ten bits.
+    audio: frozenset
+    dolby: frozenset        # Dolby Vision profiles 5 and 7, which an ordinary HEVC decoder cannot show from the file
+
+
+TS_AUDIO = {'ac3', 'eac3', 'aac'}       # sound that goes into an MPEG-TS cut as it is
+LG = Screen(dict.fromkeys(('h264', 'hevc', 'hevc10', 'av1'), 8192), frozenset(TS_AUDIO), frozenset({7}))
+
+
+def screen_of(caps):
+    """The player of an Android TV, from what its app found on the device. None for anything else."""
+    told = caps.get('android')
+    if not isinstance(told, dict) or not isinstance(told.get('video'), dict) or not isinstance(told.get('audio'), list):
+        return None
+    dolby = told.get('dolby')
+    return Screen({k: v for k, v in told['video'].items() if type(v) is int and v > 0},
+                  frozenset(a for a in told['audio'] if isinstance(a, str)),
+                  frozenset(p for p in dolby if type(p) is int) if isinstance(dolby, list) else frozenset())
+
+
 QUICK = ['-analyzeduration', '350000', '-probesize', '1048576', '-fpsprobesize', '2']
 # A growing video may lack its keyframe index (the MKV cues are at its tail), so its playlist is a
 # fixed grid cut by time. The LG player needs a complete VOD playlist: a growing EVENT one is
@@ -873,14 +897,18 @@ def track(s, i):
                 default=bool(disposition.get('default')), channels=s.get('channels', 0))
 
 
-def audio_rank(a, webos, audio_pref=''):
+def native_audio(screen):
+    return LG.audio if screen is True else screen.audio if screen else {'aac'}
+
+
+def audio_rank(a, screen, audio_pref=''):
     code = language(audio_pref)[0]
     return (bool(code and a['language'] == code), not a['ad'], a['original'], a['default'],
-            a['codec'] in (WEBOS_AUDIO if webos else {'aac'}), -a['i'])
+            a['codec'] in native_audio(screen), -a['i'])
 
 
-def default_audio(audio, webos, audio_pref=''):
-    return max(audio, key=lambda a: audio_rank(a, webos, audio_pref))['i'] if audio else -1
+def default_audio(audio, screen, audio_pref=''):
+    return max(audio, key=lambda a: audio_rank(a, screen, audio_pref))['i'] if audio else -1
 
 
 def default_sub(subs, audio, subtitle_pref=''):
@@ -950,21 +978,27 @@ def apple_hevc(video):
                and d.get('bl_present_flag', 1) == 1 and not d.get('el_present_flag', 0) for d in dv)
 
 
-def choose_lane(video, audio, suffix, webos, requested=None, cues=True, growing=False, fits=True, *, hevc_fmp4=False):
+def choose_lane(video, audio, suffix, screen, requested=None, cues=True, growing=False, fits=True, *, hevc_fmp4=False):
+    screen = LG if screen is True else screen
     codec = video['codec_name']
     if not fits:
         # The original outweighs the link to this screen: only a smaller encode can play.
         return 'C'
-    if not webos and hevc_fmp4 is True and requested != 'C' and apple_hevc(video):
+    if not screen and hevc_fmp4 is True and requested != 'C' and apple_hevc(video):
         return 'B'
-    dv5 = any(d.get('dv_profile') == 5 for d in video.get('side_data_list', []))
-    compatible = (codec == 'h264' and video.get('pix_fmt') in ('yuv420p', 'yuvj420p')) or (
-        webos and (codec == 'av1' or (codec == 'hevc' and video.get('profile') in ('Main', 'Main 10'))))
-    direct = suffix in (('.mp4', '.m4v', '.mkv') if webos else ('.mp4', '.m4v'))
-    if not growing and compatible and direct and not dv5 and requested in (None, 'A') and (
-            not audio or audio['codec'] in (WEBOS_AUDIO if webos else {'aac'})):
+    dolby = {d.get('dv_profile') for d in video.get('side_data_list', [])} & {5, 7}
+    compatible = codec != 'h264' or video.get('pix_fmt') in ('yuv420p', 'yuvj420p')
+    if screen:
+        name = {('hevc', 'Main 10'): 'hevc10', ('vp9', 'Profile 2'): 'vp9_10'}.get((codec, video.get('profile')), codec)
+        compatible = (compatible and (codec != 'hevc' or video.get('profile') in ('Main', 'Main 10'))
+                      and int(video.get('width') or 0) <= screen.video.get(name, -1))
+    else:
+        compatible = compatible and codec == 'h264'
+    direct = suffix in (('.mp4', '.m4v', '.mkv') if screen else ('.mp4', '.m4v'))
+    if not growing and compatible and direct and requested in (None, 'A') and dolby <= (screen or LG).dolby and (
+            not audio or audio['codec'] in native_audio(screen)):
         return 'A'
-    if requested != 'C' and compatible and not dv5 and (growing or cues) and codec in ('hevc', 'h264'):
+    if requested != 'C' and compatible and 5 not in dolby and (growing or cues) and codec in ('hevc', 'h264'):
         return 'B'
     return 'C'
 
@@ -1078,7 +1112,7 @@ def resize(settings, video, w, h):
 
 
 
-def command(url, folder, lane, times, start, audio, webos, video, progressive=False, budget=0, seekable=False,
+def command(url, folder, lane, times, start, audio, screen, video, progressive=False, budget=0, seekable=False,
             max_rate=0, random_seek=False, preroll=0.0, container='ts', eac3=False, cue_aligned=False):
     fmp4 = container == 'fmp4'
     stamp = times[start]
@@ -1135,10 +1169,10 @@ def command(url, folder, lane, times, start, audio, webos, video, progressive=Fa
     args += ['-map', '0:V:0']
     if audio:
         args += ['-map', '0:a:%d' % audio['i']]
-        if ((audio['codec'] in (WEBOS_AUDIO if webos else {'aac'}) and not (stamp and lane == 'C'))
+        if ((audio['codec'] in native_audio(screen) & TS_AUDIO and not (stamp and lane == 'C'))
                 or (fmp4 and eac3 and audio['codec'] == 'eac3')):
             args += ['-c:a', 'copy']
-        elif webos and int(audio.get('channels') or 2) > 2:
+        elif 'eac3' in native_audio(screen) and int(audio.get('channels') or 2) > 2:
             if progressive and use_input_seek:
                 args += ['-af', 'aresample=async=1:first_pts=0']
             args += ['-c:a', 'eac3', '-ac', '6', '-b:a', '384k']
@@ -1207,8 +1241,8 @@ def command(url, folder, lane, times, start, audio, webos, video, progressive=Fa
 
 class Media:
     """Slow I/O (probe, waiting for the next segment) never owns the lifecycle lock."""
-    def __init__(self, directory, sid, webos, *, max_transcode_rate=0, audio_pref=''):
-        self.directory, self.sid, self.webos = directory, sid, webos
+    def __init__(self, directory, sid, screen, *, max_transcode_rate=0, audio_pref=''):
+        self.directory, self.sid, self.screen = directory, sid, screen
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.video_proc = self.sub_proc = self.probe_proc = None
@@ -1216,6 +1250,7 @@ class Media:
         self.duration = 0
         self.begin = 0.0     # what the clock of the file shows at the start of the film: zero, except in a .ts
         self.audio, self.subs = [], []
+        self.audio_count = 0
         self.times = []
         self.cues = []
         self.cues_read = False
@@ -1268,7 +1303,8 @@ class Media:
         return LOCAL_C_GRID if (not self.progressive and self.play and self.play.get('mode') == 'C') else 6
 
     def set_caps(self, caps):
-        self.hevc_fmp4 = not self.webos and caps.get('webos') is not True and caps.get('hevc_fmp4') is True
+        self.screen = screen_of(caps) or self.screen
+        self.hevc_fmp4 = not self.screen and caps.get('webos') is not True and caps.get('hevc_fmp4') is True
         self.eac3 = self.hevc_fmp4 and caps.get('eac3') is True
 
     def preroll(self, stamp):
@@ -1438,17 +1474,19 @@ class Media:
                 subs.append(track(dict(codec_name=file.suffix[1:].lower(), codec_type='subtitle',
                                        tags=data, disposition={'forced': data['forced'], 'hearing_impaired': data['sdh']}), index))
                 index += 1
-        audio.sort(key=lambda a: audio_rank(a, self.webos, pref), reverse=True)
+        audio.sort(key=lambda a: audio_rank(a, self.screen, pref), reverse=True)
         for track_info in audio:
             track_info['sub_sel'] = default_sub(subs, track_info, self.subtitle_pref)
-        choice = remembered(audio, self.preferences.get('audio'), default_audio(audio, self.webos, pref))
+        choice = remembered(audio, self.preferences.get('audio'), default_audio(audio, self.screen, pref))
         if choice == -1 and audio:
-            choice = default_audio(audio, self.webos, pref)
+            choice = default_audio(audio, self.screen, pref)
         for track_info in audio:
             if track_info['i'] == choice:
                 track_info['sub_sel'] = remembered(subs, self.preferences.get('subtitle'), track_info['sub_sel'])
         with self.lock:
             self.video, self.audio, self.subs, self.duration = video, audio, subs, duration
+            # Every one in the file: a player that numbers them itself also counts those the page does not list.
+            self.audio_count = sum(s.get('codec_type') == 'audio' for s in info.get('streams') or [])
             self.segments = tv_segments.chapters(info.get('chapters'), duration)
             self.begin = float((info.get('format') or {}).get('start_time') or 0)
         return choice
@@ -1518,8 +1556,8 @@ class Media:
             # Transcoding needs no MKV tail read. If the player later asks for a remux, load the cues once at
             # that point. The TV needs them to resume a direct film too: see key_before.
             need_cues = (not self.progressive and self.suffix == '.mkv' and not self.cues_read and fits
-                         and choose_lane(self.video, audio, self.suffix, self.webos, requested,
-                                         hevc_fmp4=self.hevc_fmp4) in ('AB' if self.webos and pos >= 1 else 'B'))
+                         and choose_lane(self.video, audio, self.suffix, self.screen, requested,
+                                         hevc_fmp4=self.hevc_fmp4) in ('AB' if self.screen and pos >= 1 else 'B'))
             variant = self.variant
         if need_cues:
             cues = self._read_cues()
@@ -1529,10 +1567,10 @@ class Media:
             if need_cues:
                 self.cues, self.cues_read = cues, True
             times = grid(self.cues, self.duration)
-            lane = choose_lane(self.video, audio, self.suffix, self.webos, requested,
+            lane = choose_lane(self.video, audio, self.suffix, self.screen, requested,
                                len(times) > 1 and times[0] < 2 and self.duration - times[-1] < 30,
                                self.progressive, fits, hevc_fmp4=self.hevc_fmp4)
-            if lane == 'A' and audio and not audio['native_default'] and not self.webos:
+            if lane == 'A' and audio and not audio['native_default'] and not self.screen:
                 lane = 'B' if times else 'C'
             # Bump variant BEFORE teardown so any blocked /raw/ HTTP reader sees the version
             # mismatch and disconnects immediately instead of holding FFmpeg until SIGKILL.
@@ -1550,7 +1588,7 @@ class Media:
             pos = max(0, min(pos, self.duration))
             self.skip, self.settled, self.scanned = 0, True, 0
             self.playback_seg = -1
-            if lane == 'A' and self.webos:
+            if lane == 'A' and self.screen:
                 pos = self.key_before(pos)
             cue_aligned = False
             self.copy_offset = 0.0
@@ -1595,7 +1633,8 @@ class Media:
                              container='fmp4' if self.fmp4 else ('file' if lane == 'A' else 'ts'),
                              t0=self.times[0], duration=self.duration, start=pos, progressive=self.progressive,
                              random_seek=bool(self.progressive and self.random_seek),
-                             audio=self.audio, audio_sel=choice, native_audio=lane == 'A' and self.webos,
+                             audio=self.audio, audio_count=self.audio_count, audio_sel=choice,
+                             native_audio=lane == 'A' and bool(self.screen),
                              subs=self.subs, sub_sel=sub, sub_url=root + 'sub/', segments=self.segments)
             if self.copy_offset:
                 self.play['precise_start'] = True
@@ -1605,7 +1644,7 @@ class Media:
                 self.last_segment = time.monotonic()
                 try:
                     self.video_proc = self.spawn(command(self._variant_url(), self.folder, lane, self.times, 0,
-                                                         audio, self.webos, self.video, progressive=self.progressive,
+                                                         audio, self.screen, self.video, progressive=self.progressive,
                                                          budget=self.budget, seekable=self.seekable,
                                                          max_rate=max_rate, random_seek=self.random_seek,
                                                          container=self.play['container'], eac3=self.eac3,
@@ -1659,7 +1698,7 @@ class Media:
             self.last_segment = time.monotonic()
             try:
                 self.video_proc = self.spawn(command(self.url, self.folder, self.play['mode'], self.times, target_i,
-                                                     self.selected, self.webos, self.video, budget=self.budget,
+                                                     self.selected, self.screen, self.video, budget=self.budget,
                                                      max_rate=max_rate, preroll=self.preroll(self.times[target_i])))
             except Exception:
                 self.video_proc = None
@@ -2118,7 +2157,7 @@ class Media:
                     self.folder.mkdir(exist_ok=True)
                     self.run_start = i
                     self.video_proc = self.spawn(command(self.url, self.folder, self.play['mode'], self.times, i,
-                        self.selected, self.webos, self.video, budget=self.budget, max_rate=max_rate,
+                        self.selected, self.screen, self.video, budget=self.budget, max_rate=max_rate,
                         preroll=self.preroll(self.times[i])))
                     restarted = True
                     t_spawned = time.monotonic() - t_clear
