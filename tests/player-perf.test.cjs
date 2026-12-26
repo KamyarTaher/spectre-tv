@@ -445,7 +445,7 @@ test('OK before the first image takes over the start already under way', async (
 });
 
 // A set that has its own mind about a jump: it goes on from the place it lands on, whatever was asked for.
-async function ownMind(change) {
+async function ownMind(change, late = false) {
   const asked = [];
   let clock = 0;
   const f = fixture({setup: ({play, video, network}) => {
@@ -456,8 +456,10 @@ async function ownMind(change) {
       set(t) { asked.push(t); video.seeking = true; }});
   }});
   await f.open();
-  f.video.seeking = true;       // "#t=" has begun its jump.
-  f.video.loadedmetadata();
+  if (!late) {
+    f.video.seeking = true;       // "#t=" has begun its jump.
+    f.video.loadedmetadata();
+  }
   return {...f, asked,
     land(t) { clock = t; f.video.seeking = false; f.video.seeked(); },
     falls(t) { clock = t; },      // Not an event yet.
@@ -520,7 +522,7 @@ test('a clock that repeats the start place for a moment does not hide a dropped 
   f.falls(.3);
   assert.equal(await f.beat(), 870.069, 'before the page has noticed');
   f.video.timeupdate();
-  assert.deepEqual([f.asked, f.element('p-pos').textContent], [[870.069], '14:30']);
+  assert.deepEqual([f.asked, f.element('p-pos').textContent, f.element('p-busy').hidden], [[870.069], '14:30', false]);
   assert.equal(await f.beat(), undefined);
   // The second time it is left at that, and the subtitles follow.
   f.land(870.069);
@@ -607,6 +609,47 @@ test('the start place is not given up before the jump to it can begin', async ()
     f.player.close(false);
     assert.equal(f.stops.at(-1).pos, 870.069);
   }
+  // It is still looked for on the screen when the film had already begun at the right place.
+  f = await ownMind();
+  f.land(870.069);
+  f.video.playing();
+  f.runs(870.3);
+  Object.defineProperty(f.video, 'currentTime', {get: () => .3, set(t) { f.asked.push(t); }});
+  f.video.timeupdate();
+  assert.deepEqual([f.asked, f.element('p-busy').hidden], [[870.069], false]);
+});
+
+test('a film that plays before its data was announced keeps the second jump in reserve', async () => {
+  const f = await ownMind({}, true);
+  f.land(.2);
+  f.video.readyState = 2;
+  f.video.playing();
+  f.video.loadedmetadata();
+  assert.deepEqual(f.asked, [870.069]);
+  f.land(.2);
+  f.video.timeupdate();
+  assert.deepEqual(f.asked, [870.069, 870.069]);
+});
+
+test('a paused film that lands near its place is there, wherever it is moved from then on', async () => {
+  for (const [lands, again] of [[298, []], [.2, [300]]]) {
+    const f = await ownMind({mode: 'B', url: '/movie.m3u8'});
+    f.land(870.069);
+    f.video.playing();
+    f.runs(872);
+    f.video.pause();
+    f.replies.select = () => ({phase: 'ready', play: {...f.play, start: 300}});
+    f.element('p-scrub').getBoundingClientRect = () => ({left: 0, width: 1800});
+    f.element('p-scrub').onclick({clientX: 300});
+    await flush();
+    f.video.loadedmetadata();
+    assert.deepEqual([f.requests.at(-1).action, f.video.paused, f.asked.splice(0)], ['select', true, [300]]);
+    f.land(lands);
+    f.falls(60);      // The controls of a phone do not ask here.
+    f.video.playing();
+    f.video.timeupdate();
+    assert.deepEqual(f.asked, again);
+  }
 });
 
 test('a second jump to the start place that never ends is not waited for', async () => {
@@ -621,6 +664,23 @@ test('a second jump to the start place that never ends is not waited for', async
   f.runTick();
   await flush();
   assert.deepEqual(f.requests.filter(r => r.action === 'select').map(r => r.body.pos), [870.069]);
+  // Not while it is paused, and not when it has arrived.
+  for (const arrived of [false, true]) {
+    const paused = await ownMind();
+    paused.land(.2);
+    paused.video.playing();
+    if (arrived) {
+      paused.land(870.069);
+      paused.runs(870.2);
+      paused.tick(21000);
+      paused.video.seeking = true;
+    } else {
+      paused.video.pause();
+      paused.tick(21000);
+    }
+    paused.runTick();
+    assert.equal(paused.requests.some(r => r.action === 'select'), false);
+  }
 });
 
 test('the controls of a phone may go back right after the start, a television has none', async () => {

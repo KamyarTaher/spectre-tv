@@ -602,7 +602,7 @@ window.createSpectrePlayer = function (ui) {
     publishPosition(s);
     if (s.lastPos != null && Math.abs(pos - s.lastPos) > 0.1) {
       clearTimeout(stallTimer);
-      if (!video.paused && !video.seeking && !s.switching) setBusy(false);
+      if (!video.paused && !video.seeking && !s.switching && s.seekingTo == null) setBusy(false);
     }
     s.lastPos = pos;
     markers(s);
@@ -1370,7 +1370,8 @@ window.createSpectrePlayer = function (ui) {
     if (!s.play || s.loading) return;
     // A slow link is not a broken lane: the TV needs several seconds for its first frame.
     if ((!s.playingAt || !video.videoWidth) && !video.paused && Date.now()-s.attachedAt > 20000) return recover();
-    if (s.startAt != null && s.startAgain && video.seeking && Date.now() - s.startAgain > 20000) return recover();
+    if (s.startAt != null && s.startAgain && s.seekingTo != null && video.seeking && !video.paused &&
+        Date.now() - s.startAgain > 20000) return recover();
     if (!s.started) return;
     if (s.playingAt && !video.paused && Date.now() - s.playingAt > 30000) {
       s.retries = s.hlsMediaRetries = s.hlsNetRetries = 0;
@@ -2126,8 +2127,10 @@ window.createSpectrePlayer = function (ui) {
   // Until that is over current() keeps saying it, or a beat would overwrite the saved one.
   const dropped = s => s.startAt != null && video.currentTime + s.play.t0 < s.startAt - 5;
   function settle(s) {
-    if (video.seeking || (s.startAt != null && (!s.playingAt || video.readyState === 0))) return;
+    if (video.seeking || (s.startAt != null && video.readyState === 0)) return;
     const start = s.startAt, lost = dropped(s);
+    // Before it plays only a paused film that landed near its place is where it should be.
+    if (start != null && !s.playingAt && (lost || !s.initialized || !video.paused || s.wantResume)) return;
     // At first the clock may only repeat the place asked for: it is believed once it has gone on from there.
     if (start != null && Math.abs(video.currentTime + s.play.t0 - start) < 1) return;
     if (lost && !s.startAgain) {
@@ -2165,6 +2168,7 @@ window.createSpectrePlayer = function (ui) {
       const forced = s.play.subs.some(t => t.i === s.sub && t.forced);
       s.subAfter = s.playingAt + (s.play.progressive && forced ? 2000 : 0);
     }
+    if (!s.initialized && video.readyState > 0) loadedMetadata();       // Its event is late.
     s.started = true;
     s.wantResume = false;
     playbackState(s, true);
