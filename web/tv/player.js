@@ -8,7 +8,8 @@ window.createSpectrePlayer = function (ui) {
     elTracks = $('p-tracks'), elNext = $('p-next'), elToggle = $('p-toggle'), elControls = $('p-controls'),
     elBadges = $('p-badges'), elEnds = $('p-ends'), elClock = $('p-clock'), elToast = $('p-toast'), elBusy = $('p-busy'),
     elPos = $('p-pos'), elRemaining = $('p-remaining'), elDuration = $('p-duration'),
-    elBuffered = $('p-buffered'), elPlayed = $('p-played'), elHead = $('p-head'), elSubs = $('p-subs'), elPics = /** @type {HTMLCanvasElement} */ ($('p-pics')),
+    elBuffered = $('p-buffered'), elPlayed = $('p-played'), elHead = $('p-head'), elSubs = $('p-subs'), elPics = $('p-pics'),
+    elPicsHigh = /** @type {HTMLCanvasElement} */ ($('p-pics-high')), elPicsLow = /** @type {HTMLCanvasElement} */ ($('p-pics-low')),
     elSkip = $('p-skip'), elCountdown = $('p-countdown'), elPlayNext = $('p-play-next'), elStay = $('p-stay'),
     elUp = $('p-up'), elNextTitle = $('p-next-title'), elReady = $('p-ready'), elBubble = $('p-bubble'), elShot = $('p-shot'),
     elError = $('p-error'), elRetry = $('p-retry'), elStats = $('p-stats'),
@@ -419,7 +420,7 @@ window.createSpectrePlayer = function (ui) {
   };
   const episode = s => s.body.media_type === 'tv' ? 'S' + pad(s.body.season) + ' · E' + pad(s.body.episode)
     + (s.options.name ? '   ' + s.options.name : '') : '';
-  const current = s => s.seekingTo != null ? s.seekingTo : video.currentTime + (s.play ? s.play.t0 : 0);
+  const current = s => s.seekingTo != null ? s.seekingTo : dropped(s) ? s.startAt : video.currentTime + (s.play ? s.play.t0 : 0);
   const media = !television && navigator.mediaSession;
   let wakeRequest = null;
   function releaseWake() {
@@ -592,6 +593,7 @@ window.createSpectrePlayer = function (ui) {
   function draw() {
     const s = session;
     if (!s || !s.play || (s.loading && !s.seekWaitSince)) return;
+    if (s.startAt != null) settle(s);
     // A cached jump can update the native clock without firing seeked.
     if (s.initialized && !s.switching && s.seekingTo != null && !video.seeking &&
         Math.abs(video.currentTime + s.play.t0 - s.seekingTo) < 1) s.seekingTo = null;
@@ -600,7 +602,7 @@ window.createSpectrePlayer = function (ui) {
     publishPosition(s);
     if (s.lastPos != null && Math.abs(pos - s.lastPos) > 0.1) {
       clearTimeout(stallTimer);
-      if (!video.paused && !video.seeking && !s.switching) setBusy(false);
+      if (!video.paused && !video.seeking && !s.switching && s.seekingTo == null) setBusy(false);
     }
     s.lastPos = pos;
     markers(s);
@@ -648,21 +650,21 @@ window.createSpectrePlayer = function (ui) {
     const key = cues.length ? cues[0].start + '/' + cues.length + '/' + large : '';
     if (key === picturesShown || !cues.every(c => c.image.complete)) return;
     picturesShown = key;
-    if (!cues.length) { elPics.width = elPics.height = 0; return; }
+    for (const canvas of [elPicsHigh, elPicsLow]) canvas.width = canvas.height = 0;
+    if (!cues.length) return;
     const [frameW, frameH] = cues[0].box.slice(4);
     // A DVD frame is stored narrower or wider than it is shown: 4:3, or 16:9 for a wide film.
     const shape = frameH > 576 || frameW < 700 ? frameW / frameH : video.videoWidth > 1.5 * video.videoHeight ? 16 / 9 : 4 / 3;
-    const height = elPics.height = Math.min(1080, frameH), width = elPics.width = Math.round(height * shape);
-    const paint = elPics.getContext('2d'), stretch = width / frameW, scale = height / frameH;
-    let low = false;
+    const height = Math.min(1080, frameH), width = Math.round(height * shape), stretch = width / frameW, scale = height / frameH;
+    elPics.style.setProperty('--shape', String(shape));
     for (const {image, box: [x, y, w, h]} of cues) {
       const wide = w * stretch, below = y + h / 2 > frameH / 2;
+      const canvas = below ? elPicsLow : elPicsHigh;
+      if (!canvas.width) Object.assign(canvas, {width, height});
       const zoom = large ? Math.max(1, Math.min(1.3, .96 * width / wide)) : 1;
       const left = (x + w / 2) * stretch - wide * zoom / 2, tall = h * scale * zoom;
-      if (image.naturalWidth) paint.drawImage(image, Math.max(0, Math.min(width - wide * zoom, left)), below ? (y + h) * scale - tall : y * scale, wide * zoom, tall);
-      low = low || below;
+      if (image.naturalWidth) canvas.getContext('2d').drawImage(image, Math.max(0, Math.min(width - wide * zoom, left)), below ? (y + h) * scale - tall : y * scale, wide * zoom, tall);
     }
-    elPics.classList.toggle('low', low);
   }
   function hideMarkers() {
     elSkip.hidden = elCountdown.hidden = true;
@@ -1030,8 +1032,7 @@ window.createSpectrePlayer = function (ui) {
   function resetCues(s) {
     s.cues = [];
     s.subEmpty = s.subAfter = 0;
-    // A page holds a dozen pictures: a minute of the past would fill the first one.
-    s.after = Math.max(-1, current(s) - (trackKind(s).picture ? 15 : 60));
+    s.after = Math.max(-1, current(s) - 60);
     if (s.subRequest?.controller) s.subRequest.controller.abort();
     clearTimeout(s.subRequest?.timer);
     s.subRequest = null;
@@ -1061,6 +1062,8 @@ window.createSpectrePlayer = function (ui) {
     setText(elDuration, time(play.duration));
     root.classList.toggle('subs-large', play.subtitle_size === 'large');
     s.seekingTo = play.start;
+    s.startAt = !android && play.start - play.t0 > 5 ? play.start : null;     // Open until settle().
+    s.startAgain = 0;
     s.attachedAt = Date.now();
     s.sub = s.restoreSub == null ? play.sub_sel : s.restoreSub;
     s.restoreSub = null;
@@ -1162,6 +1165,7 @@ window.createSpectrePlayer = function (ui) {
     let pos = dest == null ? current(s) : dest;
     if (!finite(pos)) pos = s.play.start;
     s.seekingTo = pos;
+    s.startAt = null;
     s.seekLane = lane;
     s.seekAudio = audio;
     s.selectGen = (s.selectGen || 0) + 1;
@@ -1366,6 +1370,8 @@ window.createSpectrePlayer = function (ui) {
     if (!s.play || s.loading) return;
     // A slow link is not a broken lane: the TV needs several seconds for its first frame.
     if ((!s.playingAt || !video.videoWidth) && !video.paused && Date.now()-s.attachedAt > 20000) return recover();
+    if (s.startAt != null && s.startAgain && s.seekingTo != null && video.seeking && !video.paused &&
+        Date.now() - s.startAgain > 20000) return recover();
     if (!s.started) return;
     if (s.playingAt && !video.paused && Date.now() - s.playingAt > 30000) {
       s.retries = s.hlsMediaRetries = s.hlsNetRetries = 0;
@@ -1582,6 +1588,7 @@ window.createSpectrePlayer = function (ui) {
       const local = dest - s.play.t0;
       if (!s.initialized || !canSeekLocally(s.play, local, s)) return select(s.play.mode, s.play.audio_sel, dest);
       s.seekingTo = dest;
+      s.startAt = null;
       resetCues(s);
       try { video.currentTime = local; }
       catch (_) { return select(s.play.mode, s.play.audio_sel, dest); }
@@ -2102,7 +2109,7 @@ window.createSpectrePlayer = function (ui) {
     const precise = ('container' in s.play && s.play.container === 'fmp4') ||
       ('precise_start' in s.play && s.play.precise_start);
     if ((precise || start > .5) && Math.abs(video.currentTime - start) > (precise ? .05 : .5)) video.currentTime = start;
-    else s.seekingTo = null;
+    else if (s.startAt == null) s.seekingTo = null;
     if (video.paused && !s.wantResume) elToast.hidden = true;
     if (!s.hls && s.wantResume && video.paused && !s.playingAt) resume();
     if (pipBtn && typeof video.webkitSupportsPresentationMode === 'function') {
@@ -2115,6 +2122,28 @@ window.createSpectrePlayer = function (ui) {
         return;
       }
     }
+  }
+  // An LG set can drop the jump to the start place and play from the beginning. The place is then asked for once more.
+  // Until that is over current() keeps saying it, or a beat would overwrite the saved one.
+  const dropped = s => s.startAt != null && video.currentTime + s.play.t0 < s.startAt - 5;
+  function settle(s) {
+    if (video.seeking || (s.startAt != null && video.readyState === 0)) return;
+    const start = s.startAt, lost = dropped(s);
+    // Before it plays only a paused film that landed near its place is where it should be.
+    if (start != null && !s.playingAt && (lost || !s.initialized || !video.paused || s.wantResume)) return;
+    // At first the clock may only repeat the place asked for: it is believed once it has gone on from there.
+    if (start != null && Math.abs(video.currentTime + s.play.t0 - start) < 1) return;
+    if (lost && !s.startAgain) {
+      s.startAgain = Date.now();
+      s.seekingTo = start;
+      setBusy(true);
+      try { video.currentTime = start - s.play.t0; } catch (_) { /* As if it was dropped again. */ }
+      return;
+    }
+    if (lost && Date.now() - s.startAgain < 1000) return;       // The jump may only begin a moment later.
+    if (lost) setBusy(false);
+    s.seekingTo = s.startAt = null;
+    if (lost) resetCues(s);     // It goes on where it is, and so do its subtitles.
   }
   video.addEventListener('loadedmetadata', loadedMetadata);
   video.addEventListener('loadeddata', () => {
@@ -2139,14 +2168,15 @@ window.createSpectrePlayer = function (ui) {
       const forced = s.play.subs.some(t => t.i === s.sub && t.forced);
       s.subAfter = s.playingAt + (s.play.progressive && forced ? 2000 : 0);
     }
+    if (!s.initialized && video.readyState > 0) loadedMetadata();       // Its event is late.
     s.started = true;
     s.wantResume = false;
     playbackState(s, true);
-    if (!video.seeking) s.seekingTo = null;
     const first = !prep.hidden;
     prep.hidden = elError.hidden = elToast.hidden = true;
     if (elPrepTitle.replaceChildren) elPrepTitle.replaceChildren();
     else elPrepTitle.textContent = '';
+    settle(s);
     if (first || root.classList.contains('osd-on')) osd();     // A short wait for data must not bring them back.
     draw();
     subtitles(s);
@@ -2159,10 +2189,14 @@ window.createSpectrePlayer = function (ui) {
     if (document.activeElement === elSkip) video.focus({preventScroll: true});
     osd();
   });
+  // The controls of the system (full screen, picture in picture, AirPlay) move the film without asking here.
+  video.addEventListener('seeking', () => {
+    if (!television && session && session.seekingTo == null) session.startAt = null;
+  });
   video.addEventListener('seeked', () => {
     if (!session || session.loading || video.seeking) return;
-    session.seekingTo = null;
     setBusy(false);
+    settle(session);
     if (video.paused) elToast.hidden = true;
     draw();
   });

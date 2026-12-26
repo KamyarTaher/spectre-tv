@@ -199,6 +199,72 @@ test('remote next_up cards still surface Up next episode labels', () => {
   assert.ok(html.includes('The sequel'));
 });
 
+const text = html => html.replace(/<[^>]*>/g, '|').replace(/\|+/g, '|').replace(/^\||\|$/g, '');
+
+test('what was seen to the end is offered again, and the day of the next episode replaces its label', () => {
+  const s = richSandbox();
+  const show = {id: 5, media_type: 'tv', title: 'Series', available: true, played: true, next_up: false, seasons_count: 1,
+    season_number: 1, episode_number: 1, episode_label: 'S01 · E01', episode_name: 'The letter', next_air_date: '2027-01-03'};
+  const film = {id: 6, media_type: 'movie', title: 'Film', available: true, played: true};
+  function hero(item) {
+    s.ui.renderHero(item);
+    return {button: text(s.document.querySelector('#hero-actions').firstElementChild.innerHTML),
+      meta: text(s.document.querySelector('#hero-meta').innerHTML), card: text(s.ui.cardMarkup(item, 'landscape'))};
+  }
+  assert.deepEqual(hero(show), {button: 'Watch again S01·E01', meta: 'New episode on January 3', card: 'Series|New episode on January 3'});
+  const label = {meta: '1 season|S01 · E01', card: 'Series|S01 · E01 · The letter'};
+  assert.deepEqual(hero({...show, next_air_date: undefined}), {button: 'Watch again S01·E01', ...label});
+  // Not seen, half seen or next in line: the day of a later episode changes nothing.
+  const next = {...show, played: false, next_up: true, episode_number: 3, episode_label: 'Next · S01 E03'};
+  for (const [item, button, line] of [[{...show, played: false}, 'Play S01·E01', 'S01 · E01'],
+    [{...show, played: false, resume_ticks: 9}, 'Resume S01·E01', 'S01 · E01'], [next, 'Play S01·E03', 'Next · S01 E03']]) {
+    const shown = hero(item);
+    assert.equal(shown.button, button);
+    assert.ok(shown.meta.endsWith(line), shown.meta);
+    assert.ok(shown.card.includes(line) && !shown.card.includes('New episode on January 3'), shown.card);
+  }
+  assert.equal(hero({...next, played: true}).button, 'Play S01·E03');
+  assert.equal(hero(film).button, 'Watch again');
+  assert.equal(hero({...film, played: false}).button, 'Play');
+});
+
+test('on a phone the day of the next episode opens the one line of the home page, and its buttons all stay in sight', () => {
+  const s = richSandbox();
+  s.ui.renderHero({id: 5, media_type: 'tv', title: 'Series', year: 2026, available: true, played: true, episode_label: 'S01 · E01', next_air_date: '2027-01-03'});
+  assert.ok(s.document.querySelector('#hero-meta').innerHTML.includes('<span class="meta-next">New episode on January 3</span>'));
+  assert.match(tv('tv.css'), /& \.hero-meta \{ max-height: 1\.55rem;[^}]*\}\s*& \.hero-meta \.meta-next \{ order: -1; \}/);
+  assert.match(tv('tv.css'), /& \.hero-actions button:first-child \{ flex-shrink: 1; white-space: normal;/, 'the wider word gives way to the buttons beside it');
+});
+
+test('the card of an episode already seen gives way to the one its title page can go on with', async () => {
+  const f = fixture({local: [1, 2, 3]});
+  const card = {...f.detail, available: true, played: true, next_up: false, season_number: 1, episode_number: 2, episode_label: 'S01 · E02'};
+  const shown = () => ['#detail-play', '#detail-meta'].map(id => text(f.document.querySelector(id).innerHTML));
+  Object.assign(f.detail, {available: true, next_up: true, played: false, season_number: 1, episode_number: 3, episode_label: 'Next · S01 E03'});
+  await f.open(card);
+  assert.equal(shown()[0], 'Play S01·E03');
+  assert.ok(shown()[1].endsWith('Next · S01 E03'));
+  // Nothing to go on with: the page keeps the episode of the card, and adds the day it knows.
+  Object.assign(f.detail, {next_up: false, played: true, episode_number: 1, episode_label: 'S01 · E01', next_air_date: '2027-01-03'});
+  await f.open({...card, id: 78});
+  assert.equal(shown()[0], 'Watch again S01·E02');
+  assert.ok(shown()[1].endsWith('New episode on January 3'));
+});
+
+test('an episode seen to its end is not offered as new by the shelves that have no card yet', () => {
+  const s = richSandbox();
+  const title = id => ({id, media_type: 'tv', title: 'Series', available: true, next_up: true, season_number: 1, episode_number: 2, episode_label: 'Next · S01 E02'});
+  const [item, below, other] = [title(5), title(5), title(6)];
+  s.ui.state.rows = [{id: 'continue-watching', items: [item]}, {id: 'library', items: [other, below]}, {id: 'soon'}];
+  s.ui.player.hooks.restore({item, advancing: false, body: {season: 1, episode: 2}, play: {duration: 1000}}, {pos: 1000, ended: true});
+  const hero = media => {
+    s.ui.renderHero(media);
+    return [text(s.document.querySelector('#hero-actions').firstElementChild.innerHTML), text(s.document.querySelector('#hero-meta').innerHTML)];
+  };
+  assert.deepEqual(hero(below), ['Watch again S01·E02', 'S01 · E02']);
+  assert.deepEqual(hero(other), ['Play S01·E02', 'Next · S01 E02']);
+});
+
 test('playback preferences belong to Settings and busy playback retains the circular loader', () => {
   const html = tv('index.html');
   const mylistBlock = html.split('id="view-mylist"')[1].split('id="view-settings"')[0];
@@ -881,6 +947,45 @@ test('a missing series keeps My List and the episode browser, including future a
   assert.equal(s.notice.textContent, 'Add episodes to your library to watch them.');
   assert.equal(s.watch.classList.contains('btn-primary'), true);
   assert.equal(!!s.episodesButton.hidden, false);
+});
+
+test('after an episode the title page offers the next one only once it is out', async () => {
+  const seen = {available: true, played: true}, here = {available: true}, later = {is_aired: false, air_date: '2027-01-03'};
+  async function after(...changes) {
+    const s = await seriesPage({episodes: () => aired(...changes),
+      item: {available: true, next_up: true, episode_number: 2, episode_label: 'Next · S01 E02'}});
+    const {querySelectorAll} = s.document;
+    s.document.querySelectorAll = selector => selector === '.episode-row' ? [...s.list.children] : querySelectorAll(selector);
+    const item = s.ui.state.currentDetail;
+    assert.equal(text(s.play.innerHTML), 'Play S01·E02');
+    s.ui.state.heroItem = {...item};
+    const below = {...item};
+    s.ui.state.rows = [{items: [below]}];
+    s.ui.player.hooks.restore({item, advancing: false, origin: s.play, body: {season: 1, episode: 2}, play: {duration: 1000}}, {pos: 1000, ended: true});
+    const [title, home] = ['#detail-meta', '#hero-meta'].map(id => text(s.document.querySelector(id).innerHTML));
+    assert.equal(home, title === 'New episode on January 3' ? title : 'S01 · E02', 'the page behind says the same of the episode that was played');
+    assert.equal(text(s.ui.cardMarkup(below, 'landscape')), 'Tim|' + home, 'and so do its other shelves');
+    return [text(s.play.innerHTML), title, item.next_up];
+  }
+  assert.deepEqual(await after(seen, here, later, later), ['Watch again S01·E02', 'New episode on January 3', false]);
+  assert.deepEqual(await after(seen, here, {is_aired: false, air_date: ''}), ['Watch again S01·E02', 'S01 · E02', false], 'no day known');
+  assert.deepEqual(await after(here, here, later), ['Watch again S01·E02', 'S01 · E02', false], 'the first one was not seen');
+  assert.deepEqual(await after(seen, here), ['Watch again S01·E02', 'S01 · E02', false], 'the last of the season');
+  assert.deepEqual(await after(seen, here, here), ['Play S01·E03', 'S01 · E03', true]);
+  assert.deepEqual(await after(seen, here, seen), ['Watch again S01·E03', 'S01 · E03', false], 'seen before');
+});
+
+test('marking the episode of the button as seen changes its word and its line', async () => {
+  const s = await seriesPage({episodes: () => aired({available: true}, {available: true}),
+    item: {available: true, next_up: true, episode_number: 2, episode_label: 'Next · S01 E02', next_air_date: '2027-01-03'}});
+  const shown = () => [text(s.play.innerHTML), text(s.document.querySelector('#detail-meta').innerHTML)];
+  const mark = s.document.querySelector('#detail-watched-btn');
+  mark.click();
+  await flush();
+  assert.deepEqual(shown(), ['Watch again S01·E02', 'New episode on January 3']);
+  mark.click();
+  await flush();
+  assert.deepEqual(shown(), ['Play S01·E02', 'S01 · E02']);
 });
 
 test('one missing episode does not close the rest of the season', async () => {

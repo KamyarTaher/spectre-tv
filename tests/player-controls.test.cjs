@@ -643,7 +643,7 @@ async function domPlayerFixture({webos = false, app = null, userAgent = null, vt
     return null;
   }
   const baseIds = [
-    'body', 'player', 'screen', 'p-subs', 'p-pics', 'p-osd', 'p-controls', 'p-back', 'p-rewind', 'p-toggle',
+    'body', 'player', 'screen', 'p-subs', 'p-pics', 'p-pics-high', 'p-pics-low', 'p-osd', 'p-controls', 'p-back', 'p-rewind', 'p-toggle',
     'p-forward', 'p-tracks', 'p-next', 'p-prep', 'p-prep-title', 'p-prep-ep', 'p-prep-back', 'p-busy',
     'p-error', 'p-retry', 'p-stats', 'p-cancel', 'p-skip', 'p-countdown',
     'p-play-next', 'p-stay', 'p-up', 'p-next-title', 'p-ready', 'p-toast', 'p-drawer', 'p-scrub',
@@ -654,8 +654,10 @@ async function domPlayerFixture({webos = false, app = null, userAgent = null, vt
   for (const id of ['player', 'p-prep', 'p-busy', 'p-error', 'p-skip', 'p-countdown', 'p-ready', 'p-toast', 'p-drawer', 'p-bubble', 'p-next']) {
     byId.get(id).hidden = true;
   }
-  const painted = [], canvas = byId.get('p-pics');
-  canvas.getContext = () => ({drawImage: (image, ...box) => painted.push([image.src.split(',')[1], ...box.map(Math.round)])});
+  const painted = [], canvases = [byId.get('p-pics-high'), byId.get('p-pics-low')];
+  for (const canvas of canvases) {
+    canvas.getContext = () => ({drawImage: (image, ...box) => painted.push([canvas.id, image.src.split(',')[1], ...box.map(Math.round)])});
+  }
   const drawer = byId.get('p-drawer');
   Object.defineProperty(drawer, 'innerHTML', {
     get() { return drawer._html || ''; },
@@ -760,7 +762,8 @@ async function domPlayerFixture({webos = false, app = null, userAgent = null, vt
     return prevented;
   }
   return {
-    player, video, root, byId, document, docEvents, requests, localStore, play, openAndStart, at, press, painted, canvas, window,
+    player, video, root, byId, document, docEvents, requests, localStore, play, openAndStart, at, press, painted, window,
+    get sizes() { return canvases.map(c => [c.width, c.height]); },
     get fsRequests() { return fsRequests; },
     get fsExits() { return fsExits; },
   };
@@ -1243,23 +1246,40 @@ test('two tracks that read the same are told apart by the name their file gives 
 test('subtitles kept as pictures are painted once in their place, and leave when they end', async () => {
   const vtt = ['WEBVTT', '00:00:00.000 --> 00:00:02.000\n560 900 800 100 1920 1080 ONE',
     '00:00:04.000 --> 00:00:09.000\n460 60 1000 60 1920 1080 TOP', '00:00:06.000 --> 00:00:08.000\n100 900 200 50 1920 1080 LEFT',
-    '00:00:06.000 --> 00:00:08.000\n1500 900 200 50 1920 1080 RIGHT', '00:00:20.000 --> 00:00:22.000\n0 400 720 40 720 576 DVD', ''].join('\n\n');
+    '00:00:06.000 --> 00:00:08.000\n1500 60 200 50 1920 1080 RIGHT', '00:00:20.000 --> 00:00:22.000\n0 400 720 40 720 576 DVD', ''].join('\n\n');
   const f = await domPlayerFixture({webos: true, vtt, sub_sel: 0, subs: [{i: 0, label: 'English', picture: true}]});
   f.video.videoHeight = 800;
   await f.openAndStart();
   f.at(.5); f.at(1);
-  assert.deepEqual(f.painted.splice(0), [['ONE', 560, 900, 800, 100]]);
-  assert.deepEqual([f.canvas.width, f.canvas.height, f.canvas.classList.contains('low')], [1920, 1080, true]);
+  assert.deepEqual(f.painted.splice(0), [['p-pics-low', 'ONE', 560, 900, 800, 100]]);
+  assert.deepEqual(f.sizes, [[0, 0], [1920, 1080]]);
   assert.equal(f.byId.get('p-subs').textContent, '');
   f.at(3);
-  assert.equal(f.canvas.width, 0);
+  assert.deepEqual(f.sizes, [[0, 0], [0, 0]]);
   f.at(4.5);
-  assert.deepEqual(f.painted.splice(0), [['TOP', 460, 60, 1000, 60]]);
-  assert.equal(f.canvas.classList.contains('low'), false);
+  assert.deepEqual(f.painted.splice(0), [['p-pics-high', 'TOP', 460, 60, 1000, 60]]);
+  assert.deepEqual(f.sizes, [[1920, 1080], [0, 0]]);
   f.at(6.5);                                                     // Both of one start, and not the one before.
-  assert.deepEqual(f.painted.splice(0), [['LEFT', 100, 900, 200, 50], ['RIGHT', 1500, 900, 200, 50]]);
+  assert.deepEqual(f.painted.splice(0), [['p-pics-low', 'LEFT', 100, 900, 200, 50], ['p-pics-high', 'RIGHT', 1500, 60, 200, 50]]);
+  assert.deepEqual(f.sizes, [[1920, 1080], [1920, 1080]]);
   f.at(21);                                                      // A wide film: 720 stored columns fill 1024.
-  assert.deepEqual([f.canvas.width, f.canvas.height, f.painted.splice(0)], [1024, 576, [['DVD', 0, 400, 1024, 40]]]);
+  assert.deepEqual([f.sizes[1], f.painted.splice(0)], [[1024, 576], [['p-pics-low', 'DVD', 0, 400, 1024, 40]]]);
+  assert.equal(f.byId.get('p-pics').style.props['--shape'], String(16 / 9));
+});
+
+test('the controls move the pictures of the lower half only, and less by what is free below the frame', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../web/tv/player.css'), 'utf8');
+  const moves = css.match(/[^{}]*#p-pics[^{}]*\{[^{}]*transform: translateY[^{}]*\}/g);
+  assert.equal(moves.length, 3);
+  for (const rule of moves) assert.match(rule, /#p-pics-low \{/);
+  const by = moves[2].match(/translateY\((min\(.*\))\);/)[1];
+  const shift = (width, height, shape, content) => vm.runInNewContext(by.replace(/var\(--shape, [\d.]+\)/, shape)
+    .replace('var(--content-bottom)', content).replace('var(--extra-space)', '0').replace('100%', height).replace('100vw', width)
+    .replaceAll('0px', '0').replace(/\b(min|max)\(/g, 'Math.$1('), {Math});
+  assert.equal(shift(1920, 1080, 16 / 9, 200), -200);                 // The frame fills the screen.
+  assert.equal(Math.round(shift(1440, 900, 16 / 9, 200)), -155);      // 45 px are free below it.
+  assert.equal(shift(390, 844, 16 / 9, 200), 0);                      // 312 px are: the controls cover none of it.
+  assert.equal(shift(844, 390, 4 / 3, 150), -150);                    // Bars at the sides change nothing.
 });
 
 test('a picture that arrives while the film is paused is painted at once, and one without a frame is left out', async () => {
@@ -1272,7 +1292,7 @@ test('a picture that arrives while the film is paused is painted at once, and on
   assert.deepEqual(f.painted, []);
   images.at(-1).complete = true;
   images.at(-1).onload();
-  assert.deepEqual(f.painted, [['ONE', 560, 900, 800, 100]]);
+  assert.deepEqual(f.painted, [['p-pics-low', 'ONE', 560, 900, 800, 100]]);
 });
 
 test('on a phone held sideways picture subtitles leave the room of the skip button and the next-episode card', () => {
@@ -1289,7 +1309,7 @@ test('large subtitles enlarge a picture from its lower edge and keep it on the s
   f.play.subtitle_size = 'large';
   await f.openAndStart();
   f.at(1); f.at(4);
-  assert.deepEqual(f.painted, [['ONE', 440, 870, 1040, 130], ['WIDE', 38, 898, 1843, 102]]);
+  assert.deepEqual(f.painted, [['p-pics-low', 'ONE', 440, 870, 1040, 130], ['p-pics-low', 'WIDE', 38, 898, 1843, 102]]);
 });
 
 test('a picture track is told apart only from a text track that reads the same', async () => {
@@ -1303,7 +1323,7 @@ test('a picture track is told apart only from a text track that reads the same',
   tv.at(1000);
   const asked = n => { tv.byId.get('p-drawer')._slots['[data-col="subs"]'].children.filter(b => b.textContent)[n].onclick(); return tv.requests.at(-1).url; };
   assert.equal(asked(1), '/subs/0.vtt?after=940&pos=1000');
-  assert.equal(asked(2), '/subs/1.vtt?after=985&pos=1000');
+  assert.equal(asked(2), '/subs/1.vtt?after=940&pos=1000');       // A line that began a minute before still shows.
 });
 
 test('growing playback reports the available percentage independently of seek extent', async () => {
@@ -1463,6 +1483,19 @@ test('the film of the app is uncovered even when its start asks for another plac
     assert.deepEqual(app.orders(), [], why);
     assert.deepEqual(came, ['loadeddata', 'canplay'], why + ': the order in the middle loses no event');
   }
+});
+
+test('the place the app starts from is not asked for twice', async () => {
+  const app = androidApp();
+  const tv = await domPlayerFixture({app, audio: sounds, audio_sel: 1});
+  tv.play.start = 600;
+  await tv.player.open({id: 1, media_type: 'movie', title: 'Film'}, {}, {});
+  await new Promise(resolve => setImmediate(resolve));
+  app.tell({at: 600, track: 1, playing: false});
+  app.orders();
+  app.tell({at: 590, track: 1});
+  assert.equal(tv.byId.get('p-prep').hidden, true);
+  assert.deepEqual(app.orders(), []);
 });
 
 test('a soundtrack the page does not list leaves the numbers of the others right', async () => {

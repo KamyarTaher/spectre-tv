@@ -1349,8 +1349,14 @@ def _overlay_card(card, by_tmdb, dl_map, wl, reacts, local, *, loc_override=None
     card['reaction'] = (reacts.get(key) or {}).get('reaction')
     prog_t = (local.get('progress_targets') or {}).get(key) if isinstance(local, dict) else None
     _apply_play(card, (loc or {}).get('target') or prog_t or loc or dl or {})
-    if isinstance(local, dict) and key in (local.get('watched') or ()):
+    if isinstance(local, dict) and (key in (local.get('watched') or ()) or
+            (*key, card.get('season_number'), card.get('episode_number')) in (local.get('watched_episodes') or ())):
         card['played'] = True
+    returns = (local.get('next_air_dates') or {}).get(key) if isinstance(local, dict) else None
+    if returns:
+        card['next_air_date'] = returns
+    elif card.get('next_air_date', '') <= datetime.date.today().isoformat():
+        card.pop('next_air_date', None)  # The day has come since this row was built.
     return card
 
 
@@ -1957,6 +1963,16 @@ def _character(name):
     return '' if re.match(r'(?i)(?:self|himself|herself)\b', name) else name.strip()
 
 
+def _announced_date(raw, tmdb_id):
+    """The day of the next episode as the series announces it, once its running season has been seen."""
+    date = (raw.get('next_episode_to_air') or {}).get('air_date') or ''
+    last = raw.get('last_episode_to_air') or {}
+    if date <= datetime.date.today().isoformat() or not last.get('episode_number'):
+        return ''
+    seen = tv_library.season_state(int(tmdb_id), last.get('season_number') or 0)[1]
+    return date if all((seen.get(e) or {}).get('played') for e in range(1, last['episode_number'] + 1)) else ''
+
+
 def get_details(media_type, tmdb_id, *, offline=False):
     if media_type not in ('movie', 'tv'):
         raise ValueError('Invalid media type')
@@ -2012,6 +2028,8 @@ def get_details(media_type, tmdb_id, *, offline=False):
     card['imdb_id'] = (raw.get('external_ids') or {}).get('imdb_id') or raw.get('imdb_id') or ''
     if media_type == 'tv':
         card['runtime'] = (raw.get('episode_run_time') or [None])[0]
+        if card.get('played') and not card['next_up'] and not card.get('next_air_date'):
+            card['next_air_date'] = _announced_date(raw, tmdb_id)
     card['status_text'] = raw.get('status') or ''
 
     credits = raw.get('credits') or {}

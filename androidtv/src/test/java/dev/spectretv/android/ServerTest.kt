@@ -24,8 +24,8 @@ internal class Door(private val answers: Map<String, String>) : AutoCloseable {
                 val said = generateSequence { lines.readLine().orEmpty().ifEmpty { null } }.toList()
                 val path = said.first().split(" ")[1]
                 heard += path + " " + said.filter { line -> line.startsWith("Cookie:") }
-                val (head, body) = answers[path].orEmpty().split("\n\n") + ""
-                it.getOutputStream().write("HTTP/1.1 $head\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                val (head, body) = answers[path].orEmpty().split("\n\n", limit = 2) + ""
+                it.getOutputStream().write("HTTP/1.1 $head\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray(Charsets.ISO_8859_1))
             }
         } catch (_: SocketException) {
         }

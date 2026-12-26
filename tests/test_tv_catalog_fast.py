@@ -1,5 +1,6 @@
 """Offline catalog contracts, using scratch state and real SQLite transactions."""
 from concurrent.futures import ThreadPoolExecutor
+import datetime
 import difflib
 import json
 import math
@@ -403,6 +404,93 @@ class Catalog(unittest.TestCase):
         library.mark_progress({'action': 'dismiss', 'media_type': 'movie', 'tmdb_id': 909})
         self.assertEqual(library.progress(('movie', 909, 0, 0)), {})
         self.assertEqual([v for k, v in library.index()['resumes'] if k == ('movie', 909)], [])
+
+    def test_a_series_seen_to_date_says_the_day_of_its_next_episode(self):
+        def day(n):
+            return str(datetime.date.today() + datetime.timedelta(days=n))
+
+        def card(*dates, seen=(1, 2), then=()):
+            """The card of series 5 once these episodes were seen, in this order."""
+            with tv_db.tv_db() as c:
+                c.execute('DELETE FROM tv_progress')
+            for other in range(6, 16):
+                library.save(('tv', other, 1, 1), 100, 100)
+            for number in seen:
+                library.save(('tv', 5, 1, number), 100, 100)
+            for season, listed in ((1, dates), (2, then)):
+                tv_db.cache_set('tmdb_cache', f'/tv/5/season/{season}?language=en-US', {'episodes': [
+                    dict(episode_number=n, air_date=date) for n, date in enumerate(listed, 1)]}, -10)
+            library.invalidate_index()
+            out = catalog._normalize_tmdb_item(dict(id=5, name='Series'), 'tv', catalog._context())
+            return out['episode_number'], out.get('played'), out['next_up'], out.get('next_air_date')
+
+        files = [self.local(('tv', 5, 1, number)) for number in (1, 2)]
+        for name, got, expected in (
+                ('the nearest day', card(day(0), day(0), day(15), day(8)), day(8)),
+                ('the first episode seen again', card(day(0), day(0), day(8), seen=(1, 2, 1)), day(8)),
+                ('a new season', card(day(-90), day(-83), then=[day(8), day(15)]), day(8)),
+                ('no day known', card(day(-7), day(0), ''), None),
+                ('a finished series', card(day(-90), day(-83)), None),
+                ('an episode left out', card(day(-7), day(0), day(0), day(7), seen=(1, 3)), None),
+                ('an episode of the new season', card(day(-90), day(-83), then=[day(-1), day(6)], seen=(1, 2, 1)), None)):
+            self.assertEqual(got, (1, True, False, expected), name)
+        self.assertEqual(library.index()['resumes'], [])
+        # The day it comes out there is no date to announce.
+        self.assertEqual(card(day(-7), day(0), day(0), day(7)), (1, True, False, None), 'it is not here yet')
+        files.append(self.local(('tv', 5, 1, 3)))
+        self.assertEqual(card(day(-7), day(0), day(0), day(7)), (3, False, True, None))
+        for path in files:
+            path.unlink()
+        self.assertEqual(card(day(0), day(0), day(8)), (1, True, False, day(8)), 'the files are gone, not what was seen')
+        self.assertEqual(card(day(0), day(0), day(8), seen=(2,)), (1, None, False, None), 'the first one was not seen')
+
+    def test_the_index_parses_a_cached_season_again_only_when_it_changed(self):
+        def day(n):
+            return str(datetime.date.today() + datetime.timedelta(days=n))
+
+        def cache(date):
+            tv_db.cache_set('tmdb_cache', '/tv/5/season/1?language=en-US', {'episodes': [
+                dict(episode_number=1, air_date=day(-7)), dict(episode_number=2, air_date=date)]}, -10)
+
+        def index():
+            library.invalidate_index()
+            with patch.object(tv_db.json, 'loads', wraps=json.loads) as loads:
+                date = library.index()['next_air_dates'].get(('tv', 5))
+            return date, sum('air_date' in call.args[0] for call in loads.call_args_list)
+
+        self.local(('tv', 5, 1, 1))
+        library.save(('tv', 5, 1, 1), 100, 100)
+        cache(day(8))
+        self.assertEqual(index(), (day(8), 1))
+        self.assertEqual(index(), (day(8), 0))
+        cache(day(9))
+        self.assertEqual(index(), (day(9), 1))
+        with tv_db.tv_db() as c:
+            c.execute('DELETE FROM tmdb_cache')
+        self.assertEqual(index(), (None, 0))
+
+    def test_a_date_kept_in_a_built_row_goes_on_its_day(self):
+        local = library.index()
+        for days, kept in ((1, True), (0, False)):
+            date = str(datetime.date.today() + datetime.timedelta(days=days))
+            card = catalog._overlay_card(dict(id=5, media_type='tv', next_air_date=date), local['by_tmdb'], {}, {}, {}, local)
+            self.assertEqual(card.get('next_air_date'), date if kept else None)
+
+    def test_the_title_page_reads_the_day_from_the_series_when_no_season_is_cached(self):
+        def date(days, last=2):
+            raw = dict(id=5, name='Series', overview='Recap', seasons=[],
+                       last_episode_to_air=dict(season_number=1, episode_number=last, air_date='2020-01-01'),
+                       next_episode_to_air=dict(season_number=1, episode_number=last + 1, air_date=str(
+                           datetime.date.today() + datetime.timedelta(days=days))))
+            with patch.object(catalog, 'detail_metadata', return_value=raw):
+                return catalog.get_details('tv', 5).get('next_air_date')
+
+        library.save(('tv', 5, 1, 1), 100, 100)
+        self.assertFalse(date(8), 'the second one is out and was not seen')
+        library.save(('tv', 5, 1, 2), 100, 100)
+        self.assertEqual(date(8), str(datetime.date.today() + datetime.timedelta(days=8)))
+        self.assertFalse(date(0))
+        self.assertFalse(date(8, last=3))
 
     def test_search_hydrates_local_posters_expands_plural_and_returns_suggestions(self):
         # Local library contains Avengers : Infinity War (not returned by TMDB literal 'avenger' search).

@@ -118,13 +118,13 @@ html.native-video, html.native-video body, html.native-video #player, html.nativ
   -webkit-text-stroke: .04em #000; paint-order: stroke fill; pointer-events: none;
   transition: transform .18s var(--ease); z-index: 6;
 }
-/* Subtitles that are pictures: their whole frame, over the film. */
-#p-pics {
-  position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain;
-  pointer-events: none; transition: transform .18s var(--ease); z-index: 6;
+/* Subtitles that are pictures: their whole frame, over the film. Those of its lower half make room for the controls. */
+#p-pics { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 6; }
+#p-pics canvas {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; transition: transform .18s var(--ease);
 }
-#player.osd-on #p-subs, #player.osd-on #p-pics.low { transform: translateY(-20vh); }
-#player.osd-on.scrubbing #p-subs, #player.osd-on.scrubbing #p-pics.low { transform: translateY(-24vh); }
+#player.osd-on #p-subs, #player.osd-on #p-pics-low { transform: translateY(-20vh); }
+#player.osd-on.scrubbing #p-subs, #player.osd-on.scrubbing #p-pics-low { transform: translateY(-24vh); }
 #player.countdown-on #p-subs { width: calc(90% - 27rem); }
 #player.skip-on #p-subs { width: calc(90% - 16rem); }
 #player.drawer-open #p-subs { width: calc(90% - 45rem); transform: none; }
@@ -132,7 +132,7 @@ html.native-video, html.native-video body, html.native-video #player, html.nativ
 #player.countdown-on #p-pics { width: calc(100% - 27rem); }
 #player.skip-on #p-pics { width: calc(100% - 16rem); }
 #player.drawer-open #p-pics { width: calc(100% - 45rem); }
-#player.drawer-open #p-pics.low { transform: none; }
+#player.drawer-open #p-pics-low { transform: none; }
 #player.subs-large #p-subs { font-size: 2.65rem; }
 #player:not(.osd-on) #p-osd, #player.drawer-open #p-osd { opacity: 0; visibility: hidden; transition: opacity .18s ease, visibility 0s .18s; }
 #player:not(.osd-on) { cursor: none; }
@@ -344,7 +344,10 @@ html:is(.is-touch,.is-desktop) {
   & #player.subs-large #p-subs { font-size: clamp(1.42rem, 3vw, 2.7rem); }
   & #player.skip-on #p-subs { right: calc(var(--safe-right) + var(--osd-x) + 17rem); }
   & #player.countdown-on #p-subs { right: calc(var(--safe-right) + var(--osd-x) + 27rem); }
-  & #player.osd-on #p-pics.low { transform: translateY(calc(0px - var(--content-bottom) - var(--extra-space))); }
+  /* The free room below the frame counts: a phone held upright has enough of it. */
+  & #player.osd-on #p-pics-low {
+    transform: translateY(min(0px, max(0px, (100% - 100vw / var(--shape, 1.7778)) / 2) - var(--content-bottom) - var(--extra-space)));
+  }
   & #player.drawer-open :is(#p-subs,#p-pics) { visibility: hidden; }
   & #player :is(#p-skip,#p-countdown) {
     bottom: var(--content-bottom); right: calc(var(--safe-right) + var(--osd-x));

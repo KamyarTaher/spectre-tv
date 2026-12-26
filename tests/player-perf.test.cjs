@@ -32,7 +32,7 @@ function fixture({desktop = false, segments = {}, t0 = 0, progressive = true, wi
         classList: {add: (...names) => names.forEach(c => classes.add(c)), remove: (...names) => names.forEach(c => classes.delete(c)), contains: c => classes.has(c),
           toggle: (c, on) => on ? classes.add(c) : classes.delete(c)},
         focus() { document.activeElement = this; }, insertAdjacentHTML() {},
-        addEventListener(name, fn) { this[['pause', 'ended'].includes(name) ? 'on' + name : name] = fn; },
+        addEventListener(name, fn) { this[['pause', 'ended', 'seeking'].includes(name) ? 'on' + name : name] = fn; },
       });
     }
     return nodes.get(id);
@@ -442,6 +442,256 @@ test('OK before the first image takes over the start already under way', async (
   early.player.hold(series);
   await early.open();
   assert.deepEqual([early.sources, early.stops, early.video.muted], [['/m/s/v1/file.mkv#t=598.500'], [], false]);
+});
+
+// A set that has its own mind about a jump: it goes on from the place it lands on, whatever was asked for.
+async function ownMind(change, late = false) {
+  const asked = [];
+  let clock = 0;
+  const f = fixture({setup: ({play, video, network}) => {
+    Object.assign(play, {mode: 'A', url: '/m/s/v1/file.mkv', start: 870.069, t0: 0, progressive: false,
+      subs: [{i: 4, label: 'English'}], sub_sel: 4, sub_url: '/sub/'}, change);
+    network.fetch = async () => ({ok: true, text: async () => 'WEBVTT\n\n'});
+    Object.defineProperty(video, 'currentTime', {get: () => video.seeking ? asked.at(-1) ?? play.start - play.t0 : clock,
+      set(t) { asked.push(t); video.seeking = true; }});
+  }});
+  await f.open();
+  if (!late) {
+    f.video.seeking = true;       // "#t=" has begun its jump.
+    f.video.loadedmetadata();
+  }
+  return {...f, asked,
+    land(t) { clock = t; f.video.seeking = false; f.video.seeked(); },
+    falls(t) { clock = t; },      // Not an event yet.
+    runs(t) { clock = t; f.video.timeupdate(); },
+    beat: async () => { await f.fire(3000); return f.requests.at(-1).body.pos; }};
+}
+
+test('a set that drops the jump to the start place is asked for it once more, and no beat says another one', async () => {
+  const f = await ownMind();
+  f.land(.2);
+  assert.deepEqual([f.asked, f.element('p-pos').textContent], [[], '14:30'], 'nothing plays yet');
+  f.video.playing();
+  assert.deepEqual([f.asked, f.element('p-pos').textContent], [[870.069], '14:30']);
+  assert.equal(await f.beat(), undefined);
+  f.land(870.069);
+  f.video.playing();
+  f.runs(873);
+  assert.equal(await f.beat(), 873);
+  assert.equal(f.asked.length, 1);
+  // Later the person goes back to the beginning, and stays there.
+  f.key(37);
+  f.fire(600);
+  f.land(2);
+  f.video.playing();
+  assert.equal(f.asked.length, 2);
+  assert.equal(await f.beat(), 2);
+  // Leaving in the middle keeps the place too.
+  const left = await ownMind();
+  left.land(.2);
+  left.video.playing();
+  left.player.close(false);
+  assert.equal(left.stops.at(-1).pos, 870.069);
+});
+
+test('a jump to the start place that is dropped twice is left at that, and the subtitles follow', async () => {
+  for (const silent of [false, true]) {
+    const f = await ownMind();
+    f.land(.2);
+    if (silent) Object.defineProperty(f.video, 'currentTime', {get: () => 1.4, set(t) { f.asked.push(t); }});    // Not even an event.
+    f.video.playing();
+    if (!silent) {
+      f.land(1.4);
+      f.video.playing();
+    }
+    f.tick(1000);
+    f.runTick();
+    await flush();
+    assert.deepEqual(f.asked, [870.069]);
+    assert.equal(await f.beat(), 1.4);
+    assert.equal(f.downloads.at(-1).url, '/sub/4.vtt?after=-1&pos=1');
+  }
+});
+
+test('a clock that repeats the start place for a moment does not hide a dropped jump', async () => {
+  const f = await ownMind();
+  f.land(870.069);
+  f.video.playing();
+  f.runs(870.3);
+  assert.deepEqual([f.asked, await f.beat()], [[], 870.3]);
+  f.falls(.3);
+  assert.equal(await f.beat(), 870.069, 'before the page has noticed');
+  f.video.timeupdate();
+  assert.deepEqual([f.asked, f.element('p-pos').textContent, f.element('p-busy').hidden], [[870.069], '14:30', false]);
+  assert.equal(await f.beat(), undefined);
+  // The second time it is left at that, and the subtitles follow.
+  f.land(870.069);
+  f.video.playing();
+  f.runs(.3);
+  f.runs(3);
+  f.tick(1000);
+  f.runTick();
+  await flush();
+  assert.deepEqual([f.asked, await f.beat()], [[870.069], 3]);
+  assert.equal(f.downloads.at(-1).url, '/sub/4.vtt?after=-1&pos=3');
+  // Once the film has gone on from there, the clock is believed.
+  const good = await ownMind();
+  good.land(870.069);
+  good.video.playing();
+  good.runs(871.2);
+  good.runs(60);
+  assert.deepEqual([good.asked, await good.beat()], [[], 60]);
+  // A film held ahead has already moved a little when OK comes.
+  const held = fixture(direct);
+  held.player.hold(series);
+  await flush();
+  Object.assign(held.video, {readyState: 2, currentTime: 598.7});
+  held.keepers[0]();
+  await held.open();
+  held.video.playing();
+  held.at(.3);
+  assert.equal(held.video.currentTime, 598.5);
+});
+
+test('a set that plays before its jump is over is not hurried', async () => {
+  for (const [lands, asked] of [[870.069, []], [868, []], [.4, [870.069]]]) {
+    const f = await ownMind();
+    f.video.playing();
+    f.video.timeupdate();
+    assert.deepEqual(f.asked, []);
+    f.land(lands);
+    assert.deepEqual(f.asked, asked);
+  }
+});
+
+test('the start place is asked for again unless the clock starts near it, and not once the person went elsewhere', async () => {
+  for (const mode of ['B', 'C']) {
+    // A film that is converted while it arrives starts at t0, a finished one at its beginning.
+    for (const [t0, asked, pos] of [[866, 0, 866], [0, 1, undefined]]) {
+      const f = await ownMind({mode, t0});
+      const before = f.asked.length;
+      f.land(0);
+      f.video.playing();
+      f.video.timeupdate();
+      assert.equal(f.asked.length, before + asked, mode + t0);
+      assert.equal(await f.beat(), pos, mode + t0);
+    }
+  }
+  const f = await ownMind();
+  f.land(870.069);
+  f.element('p-scrub').getBoundingClientRect = () => ({left: 0, width: 1800});
+  f.element('p-scrub').onclick({clientX: 300});
+  f.land(300);
+  f.video.playing();
+  f.video.timeupdate();
+  assert.deepEqual(f.asked, [300]);
+  assert.equal(await f.beat(), 300);
+});
+
+test('the start place is not given up before the jump to it can begin', async () => {
+  // It says that it plays before it knows the film.
+  let f = await ownMind();
+  f.video.readyState = 0;
+  f.video.seeking = false;
+  f.video.playing();
+  assert.deepEqual([f.asked, await f.beat()], [[], undefined]);
+  f.video.readyState = 4;
+  f.runs(.2);
+  assert.deepEqual([f.asked, await f.beat()], [[870.069], undefined]);
+  // The jump begins a moment after it was asked for, or is refused.
+  for (const refused of [false, true]) {
+    f = await ownMind();
+    f.land(.2);
+    Object.defineProperty(f.video, 'currentTime', {get: () => .2, set(t) { f.asked.push(t); if (refused) throw new Error('InvalidStateError'); }});
+    f.video.playing();
+    f.video.timeupdate();
+    assert.deepEqual([f.asked, f.element('p-prep').hidden, f.element('p-busy').hidden], [[870.069], true, false]);
+    f.player.close(false);
+    assert.equal(f.stops.at(-1).pos, 870.069);
+  }
+  // It is still looked for on the screen when the film had already begun at the right place.
+  f = await ownMind();
+  f.land(870.069);
+  f.video.playing();
+  f.runs(870.3);
+  Object.defineProperty(f.video, 'currentTime', {get: () => .3, set(t) { f.asked.push(t); }});
+  f.video.timeupdate();
+  assert.deepEqual([f.asked, f.element('p-busy').hidden], [[870.069], false]);
+});
+
+test('a film that plays before its data was announced keeps the second jump in reserve', async () => {
+  const f = await ownMind({}, true);
+  f.land(.2);
+  f.video.readyState = 2;
+  f.video.playing();
+  f.video.loadedmetadata();
+  assert.deepEqual(f.asked, [870.069]);
+  f.land(.2);
+  f.video.timeupdate();
+  assert.deepEqual(f.asked, [870.069, 870.069]);
+});
+
+test('a paused film that lands near its place is there, wherever it is moved from then on', async () => {
+  for (const [lands, again] of [[298, []], [.2, [300]]]) {
+    const f = await ownMind({mode: 'B', url: '/movie.m3u8'});
+    f.land(870.069);
+    f.video.playing();
+    f.runs(872);
+    f.video.pause();
+    f.replies.select = () => ({phase: 'ready', play: {...f.play, start: 300}});
+    f.element('p-scrub').getBoundingClientRect = () => ({left: 0, width: 1800});
+    f.element('p-scrub').onclick({clientX: 300});
+    await flush();
+    f.video.loadedmetadata();
+    assert.deepEqual([f.requests.at(-1).action, f.video.paused, f.asked.splice(0)], ['select', true, [300]]);
+    f.land(lands);
+    f.falls(60);      // The controls of a phone do not ask here.
+    f.video.playing();
+    f.video.timeupdate();
+    assert.deepEqual(f.asked, again);
+  }
+});
+
+test('a second jump to the start place that never ends is not waited for', async () => {
+  const f = await ownMind();
+  f.replies.select = () => ({phase: 'buffering'});
+  f.land(.2);
+  f.video.playing();
+  f.tick(19000);
+  f.runTick();
+  assert.equal(f.requests.some(r => r.action === 'select'), false);
+  f.tick(2000);
+  f.runTick();
+  await flush();
+  assert.deepEqual(f.requests.filter(r => r.action === 'select').map(r => r.body.pos), [870.069]);
+  // Not while it is paused, and not when it has arrived.
+  for (const arrived of [false, true]) {
+    const paused = await ownMind();
+    paused.land(.2);
+    paused.video.playing();
+    if (arrived) {
+      paused.land(870.069);
+      paused.runs(870.2);
+      paused.tick(21000);
+      paused.video.seeking = true;
+    } else {
+      paused.video.pause();
+      paused.tick(21000);
+    }
+    paused.runTick();
+    assert.equal(paused.requests.some(r => r.action === 'select'), false);
+  }
+});
+
+test('the controls of a phone may go back right after the start, a television has none', async () => {
+  for (const desktop of [true, false]) {
+    const f = fixture({desktop, setup: ({play}) => Object.assign(play, {mode: 'A', start: 870, t0: 0, progressive: false})});
+    await f.start();
+    f.at(870.4);
+    f.video.onseeking();
+    f.at(60);
+    assert.equal(f.video.currentTime, desktop ? 60 : 870);
+  }
 });
 
 test('leaving before the server answers unloads a held film and gives the sound back', async () => {
@@ -924,6 +1174,7 @@ test('recovery after a local rewind keeps the new position across a lane switch'
   const f = fixture({progressive: false});
   Object.assign(f.play, {mode: 'A', start: 120});
   await f.start();
+  f.at(125);
   f.at(60);
   f.video.paused = true;
   f.replies.select = () => ({phase: 'ready', play: {...f.play, mode: 'B', start: 60}});

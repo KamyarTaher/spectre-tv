@@ -210,6 +210,8 @@
   }
 
   const inProgress = item => !item.played && item.resume_ticks > 0;
+  // What the main button starts was seen to the end: it offers to see it again.
+  const seen = item => !!item.played && !item.next_up;
   const seriesHasProgress = item => Boolean(
     item.has_progress || inProgress(item) || item.next_up || item.played ||
     (item.season_number || 1) > 1 || (item.episode_number || 1) > 1
@@ -229,6 +231,8 @@
     const dated = /^\d{4}-\d\d-\d\d$/.test(item.release_date || '') && comingSoon(item) && item.is_unreleased;
     return dated ? (item.media_type === 'tv' ? 'Starts ' : 'Available ') + longDay(item.release_date) : '';
   }
+  // All that is out was seen: the day of the next episode says more than the label of an old one.
+  const returning = item => seen(item) && !!item.next_air_date;
   function shortDate(date) {
     if (!date) return '';
     if (date.length !== 10) return date;
@@ -1212,7 +1216,7 @@
     if (!poster || !src) {
       const remaining = item.remaining_min ? fmtRuntime(item.remaining_min) + ' left' : '';
       const epTail = remaining || (item.episode_name ? item.episode_name : '');
-      const sub = ((item.available || inProgress(item) || item.next_up) && (item.episode_label || epTail)
+      const sub = (!returning(item) && (item.available || inProgress(item) || item.next_up) && (item.episode_label || epTail)
         ? [item.episode_label, typo(epTail)] : arrival(item) ? [arrival(item)]
         : [item.year, item.media_type === 'tv' ? 'Series' : (item.genres || [])[0]]).filter(Boolean).map(esc);
       info = `<span class="card-info"><span class="card-title">${name}</span><span class="card-sub">${sub.join(' · ')}</span></span>`;
@@ -1694,7 +1698,7 @@
     else if (!item.seasons_count && item.runtime) parts.push(`<span>${fmtRuntime(item.runtime)}</span>`);
     if (item.vote_average) parts.push(`<span>${icon('star')}${Number(item.vote_average).toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1})}</span>`);
     if (!detail || !nowhere(item)) parts.push(`<span class="status-label">${statusLabel(item)}</span>`);     // The button says it there.
-    if (item.episode_label && !comingSoon(item)) parts.push(`<span>${esc(item.episode_label)}</span>`);
+    if (item.episode_label && !comingSoon(item)) parts.push(returning(item) ? `<span class="meta-next">${esc(arrival(item))}</span>` : `<span>${esc(item.episode_label)}</span>`);
     if (detail && item.genres && item.genres.length) parts.push(`<span class="meta-genres">${esc(item.genres.join(' · '))}</span>`);
     return parts.join('');
   }
@@ -2305,19 +2309,26 @@
           (tv && ((outro && !outro.guess && payload.pos >= outro.start) || (length >= 1200 && length - payload.pos <= 150)));
         const remainingMin = played ? 0 : Math.max(0, Math.ceil((session.play.duration - payload.pos) / 60));
         const fields = {played, played_pct: pct, resume_ticks: played ? 0 : Math.round(payload.pos*1e7), remaining_min: remainingMin};
+        // Seen to the end, it is not the next one any more.
+        if (played && tv) Object.assign(fields, {next_up: false, episode_label: `S${pad(session.body.season)} · E${pad(session.body.episode)}`});
         const same = m => m && mediaKey(m) === mediaKey(item) && (m.media_type !== 'tv' ||
           (m.season_number === session.body.season && m.episode_number === session.body.episode));
+        // The shelves further down have no cards yet, their titles change all the same.
+        const shelved = state.rows.flatMap(row => row.items || []);
+        for (const media of shelved) if (same(media)) Object.assign(media, fields);
         for (const card of $$('[data-type][data-id]')) {
           if (same(card.media)) { Object.assign(card.media, fields); updateCardStatus(card); }
         }
         if (same(state.currentDetail)) {
           Object.assign(state.currentDetail, fields);
           updatePrimary(state.currentDetail);
+          $('#detail-meta').innerHTML = metadata(state.currentDetail, true);
         }
         if (same(state.heroItem)) {
           Object.assign(state.heroItem, fields);
           const btn = $('#hero-actions .play-action');
           if (btn) btn.innerHTML = playLabel(state.heroItem, true);
+          $('#hero-meta').innerHTML = metadata(state.heroItem, false);
         }
         if (item.media_type === 'tv' && state.currentDetail && mediaKey(state.currentDetail) === mediaKey(item)
             && state.selectedSeason === session.body.season) {
@@ -2336,13 +2347,20 @@
               if (nextRow && playable(nextRow.episode)) {
                 state.currentDetail.episode_number = nextRow.episode.episode_number;
                 state.currentDetail.episode_label = `S${pad(session.body.season)} · E${pad(nextRow.episode.episode_number)}`;
-                state.currentDetail.next_up = true;
+                state.currentDetail.next_up = !nextRow.episode.played;
                 state.currentDetail.resume_ticks = 0;
-                state.currentDetail.played = false;
+                state.currentDetail.played = !!nextRow.episode.played;
                 updateEpisodeState(nextRow);
                 updatePrimary(state.currentDetail);
                 $('#detail-meta').innerHTML = metadata(state.currentDetail, true);
                 if (session.origin === epRow) restoreFocusTarget = nextRow;
+              } else if (nextRow && state.seasonData?.episodes.every(ep => !ep.is_aired || ep.played)) {
+                // The next one is not out: this one stays on the button, beside the day of the next.
+                for (const media of [state.currentDetail, state.heroItem, ...shelved, ...$$('[data-type][data-id]').map(card => card.media)]) {
+                  if (same(media)) media.next_air_date = nextRow.episode.air_date;
+                }
+                $('#detail-meta').innerHTML = metadata(state.currentDetail, true);
+                if (same(state.heroItem)) $('#hero-meta').innerHTML = metadata(state.heroItem, false);
               }
             }
             if (state.seasonData && state.seasonData.episodes) updateSeasonSummary(state.seasonData.episodes);
@@ -2391,7 +2409,7 @@
   function playLabel(item, showEp = false) {
     const epTag = showEp && item.media_type === 'tv' && item.season_number && item.episode_number
       ? ` S${pad(item.season_number)}·E${pad(item.episode_number)}` : '';
-    return icon('play') + (inProgress(item) ? 'Resume' : 'Play') + epTag;
+    return icon('play') + (inProgress(item) ? 'Resume' : seen(item) ? 'Watch again' : 'Play') + epTag;
   }
 
   function playButton(item, showEp = false) {
@@ -2545,9 +2563,10 @@
     if (preview.awaiting_video) item.awaiting_video = true;
     // A remote next-up card can have zero progress and a different target
     // from the cached show, even when other episodes are in the library.
-    if (inProgress(preview) || (preview.episode_number && (preview.available || preview.next_up ||
-        preview.episode_number > 1 || preview.season_number > 1))) {
-      for (const key of ['available', 'status', 'download_progress', 'played', 'resume_ticks', 'played_pct', 'episode_label', 'season_number', 'episode_number']) {
+    // The card of an episode already seen gives way when the show has one to go on with.
+    if ((!seen(preview) || seen(item)) && (inProgress(preview) || (preview.episode_number && (preview.available || preview.next_up ||
+        preview.episode_number > 1 || preview.season_number > 1)))) {
+      for (const key of ['available', 'status', 'download_progress', 'played', 'resume_ticks', 'played_pct', 'next_up', 'episode_label', 'season_number', 'episode_number']) {
         if (preview[key] != null) item[key] = preview[key];
       }
     }
@@ -2644,6 +2663,8 @@
       item.resume_ticks = 0;
       item.played_pct = 100;
       item.remaining_min = 0;
+      item.next_up = false;
+      if (body.episode) item.episode_label = `S${pad(body.season)} · E${pad(body.episode)}`;
       if (!opts.silent) {
         showToast(item.media_type === 'tv' && body.episode
           ? `S${pad(body.season)}·E${pad(body.episode)} marked as watched.` : 'Marked as watched.');
@@ -2799,6 +2820,7 @@
       const ok = await updateProgress(item, nextAction);
       if (!ok || item !== state.currentDetail) return;
       b.innerHTML = watchedLabel();
+      $('#detail-meta').innerHTML = metadata(item, true);
       updatePrimary(item);
       if (state.selectedSeason) loadEpisodes(item, state.selectedSeason, state.seasonSeq);
     }), 'detail-watched-btn');
