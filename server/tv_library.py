@@ -479,6 +479,39 @@ def next_episode(key, fetch=False, *, season_cache=None):
                 return None
 
 
+_SEASON_DATES = {}  # Cached season -> the expiry of its row and what the index reads of it.
+
+
+def _season_dates(keys):
+    """The numbers and days of cached seasons. A whole season is big: it is parsed again only when its row changed."""
+    keys = list(dict.fromkeys(keys))
+    rows = {}
+    with tv_db.tv_db() as c:
+        for start in range(0, len(keys), 400):
+            batch = keys[start:start + 400]
+            rows.update(c.execute(f"""SELECT cache_key,expires_at FROM tmdb_cache
+                                      WHERE cache_key IN ({','.join('?' * len(batch))})""", batch).fetchall())
+    changed = [key for key, expiry in rows.items() if _SEASON_DATES.get(key, (None,))[0] != expiry]
+    for key, season in tv_db.tmdb_many(changed, allow_stale=True).items():
+        _SEASON_DATES[key] = rows[key], {'episodes': [
+            {k: ep[k] for k in ('episode_number', 'air_date') if k in ep} for ep in season.get('episodes') or []]}
+    return {key: _SEASON_DATES[key][1] for key in rows if key in _SEASON_DATES}
+
+
+def _next_air_date(tid, season, watched, seasons):
+    """The day of the next episode, once all that came out in this season and the one after has been seen."""
+    today = datetime.date.today().isoformat()
+    coming = []
+    for s in (season, season + 1):
+        for ep in (_season_data(tid, s, season_cache=seasons) or {}).get('episodes') or []:
+            date = ep.get('air_date') or ''
+            if date > today:
+                coming.append(date)
+            elif date and not (watched.get((s, ep.get('episode_number'))) or {}).get('played'):
+                return ''
+    return min(coming, default='')
+
+
 def _snapshot_entry(key):
     pair = _entries.get(key)
     # The optional source publishes checked identities every three seconds.
@@ -573,7 +606,8 @@ def index():
             all_progress.setdefault(key, {})[(p['season'], p['episode'])] = dict(p)
 
     # Identify series whose latest episode was finished and needs cached TMDB season metadata
-    # to resolve the exact chronological next episode (without skipping missing local gaps).
+    # to resolve the exact chronological next episode (without skipping missing local gaps),
+    # or the day it comes out.
     need_next = []
     series_latest = {}
     series_keys = {k for k in titles if k[0] == 'tv'} | {k for k in all_progress if k[0] == 'tv'}
@@ -597,14 +631,16 @@ def index():
         series_latest[key] = latest
         if latest['played']:
             s, e = latest['season'], latest['episode']
-            if (s, e + 1) not in eps and (s + 1, 1) in eps:
+            following = eps.get((s, e + 1))
+            if not following or following['played']:
                 need_next.append((key, (s, e)))
 
-    seasons = tv_db.tmdb_many((f'/tv/{key[1]}/season/{s}?language={LANGUAGE}'
-                               for key, (season, _) in need_next for s in (season, season + 1)), allow_stale=True)
+    seasons = _season_dates(f'/tv/{key[1]}/season/{s}?language={LANGUAGE}'
+                            for key, (season, _) in need_next for s in (season, season + 1))
 
     resumes_by_key = {}
     progress_targets = {}
+    next_air_dates = {}
 
     def is_dismissed(key, updated):
         return float(dismissed.get(f'{key[0]}:{key[1]}') or 0) >= float(updated or 0)
@@ -651,8 +687,12 @@ def index():
                 progress_targets[key] = following
                 if not is_dismissed(key, following['updated']):
                     resumes_by_key[key] = following
-            elif key in titles and eps:
-                titles[key]['target'] = eps[min(eps)]
+            else:
+                if key in titles and eps:
+                    titles[key]['target'] = eps[min(eps)]
+                date = _next_air_date(tid, s, all_progress[key], seasons)
+                if date:
+                    next_air_dates[key] = date
 
     resumes = sorted(resumes_by_key.items(), key=lambda p: -p[1]['updated'])
     progress_seasons = {
@@ -662,7 +702,9 @@ def index():
     }
     result = dict(items=list(titles.values()), by_tmdb=titles, episodes=episodes,
                   resumes=resumes, progress_targets=progress_targets,
-                  progress_seasons=progress_seasons,
+                  progress_seasons=progress_seasons, next_air_dates=next_air_dates,
+                  watched_episodes={(*key, *ep) for key, pmap in all_progress.items()
+                                    if key[0] == 'tv' for ep, p in pmap.items() if p['played']},
                   watched={key for key, pmap in all_progress.items()
                            if key[0] == 'movie' and any(p['played'] for p in pmap.values())})
     with _INDEX_LOCK:

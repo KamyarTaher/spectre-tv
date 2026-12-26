@@ -432,6 +432,21 @@ class Reader(unittest.TestCase):
         page, _ = media.subtitle_page(io.BytesIO(cue(10, 1_000_000) * 40), -1)
         self.assertLess(len(page), 6 * 1024**2)
 
+    def test_a_line_that_is_over_is_left_out_and_comes_again_after_a_jump_back(self):
+        m, _ = self.media()
+        rows = [(5, 100), (10, 20), (40, 56), (41, 56.1), (70, 80)]
+        clock = lambda t: f'00:{int(t) // 60:02}:{t % 60:06.3f}'
+        lines = [f'{clock(a)} --> {clock(b)}\n0 0 9 9 9 9 ' + 'A' * 100_000 + '\n\n' for a, b in rows]
+        lines[1] += 'the rest of a line of text with an empty row\n\n'
+        m.subtitles(0, 1, -1, 60)
+        (m.directory / 'sub.vtt').write_text('WEBVTT\n\n' + ''.join(lines))
+        page = lambda after, pos: [r for r in rows if f'{clock(r[0])} -->'.encode() in m.subtitles(0, 1, after, pos)]
+        self.assertEqual(page(-1, 60), [(5, 100), (41, 56.1), (70, 80)])
+        self.assertEqual(page(-1, 90), [(5, 100)])
+        self.assertEqual(page(-1, 12), rows[:3])        # A page is full after 256 KiB.
+        self.assertEqual(page(5, 150), [])
+        self.assertEqual(page(5, 12), rows[1:4])
+
     def test_the_end_of_a_process_that_just_died(self):
         proc = Mock(pid=1, poll=lambda: None)
         with patch.object(media.os, 'killpg', side_effect=PermissionError):

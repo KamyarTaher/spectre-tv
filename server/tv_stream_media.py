@@ -71,6 +71,7 @@ log = logging.getLogger('spectre.stream.media')
 PREROLL = 0
 MAX_PROBE_BYTES = 4 * 1024**2
 MAX_CUE_BYTES = 1024**2     # one picture, a screen full of signs included
+CUE_TIMES = re.compile(rb'(?:(\d+):)?(\d\d):(\d\d)\.(\d\d\d) --> (?:(\d+):)?(\d\d):(\d\d)\.(\d\d\d)')
 SUB_AHEAD = 180             # seconds past its start that a reader has surely read at once
 SKEW_MIN = 1.0
 SKEW_PREROLL = 12.0
@@ -115,11 +116,13 @@ def read_probe(proc, timeout):
     return output
 
 
-def subtitle_page(stream, after, *, complete=False):
-    """Return a bounded page of complete cues and the first unacknowledged offset."""
+def subtitle_page(stream, after, *, pos=0, complete=False):
+    """Return a bounded page of complete cues and the first unacknowledged offset.
+    Cues that were over at pos are left out: the page is for what comes, and a picture takes much of it."""
     result = bytearray(b'WEBVTT\n\n')
     offset = stream.tell()
     count = 0
+    unread = False
     last_start = None
     group_offset = len(result)
     while len(result) < 4 * MAX_CUE_BYTES:      # Only a damaged file has more than that at one moment.
@@ -139,11 +142,11 @@ def subtitle_page(stream, after, *, complete=False):
             if len(cue) + len(line) > MAX_CUE_BYTES:
                 raise ValueError('Subtitle too large')
             cue.extend(line.replace(b'\r\n', b'\n'))
-        match = re.match(rb'(?:(\d+):)?(\d\d):(\d\d)\.(\d\d\d)', cue)
+        match = CUE_TIMES.match(cue)
         ts = None
         if match:
-            h, m, s, ms = (int(x or 0) for x in match.groups())
-            ts = h*3600 + m*60 + s + ms/1000
+            h, m, s, ms, h2, m2, s2, ms2 = (int(x or 0) for x in match.groups())
+            ts, end = h*3600 + m*60 + s + ms/1000, h2*3600 + m2*60 + s2 + ms2/1000
         if not line and not complete:
             # The client acknowledges a whole start time. If another line of
             # the same dialogue is still being written, retry both together.
@@ -151,6 +154,9 @@ def subtitle_page(stream, after, *, complete=False):
                 del result[group_offset:]
             return bytes(result), offset
         if ts is not None and ts > after:
+            unread = True       # One that is left out as well: a jump back wants it.
+            if end <= pos - 4:  # As in the page, which can show a line three seconds late.
+                continue
             if ts != last_start:
                 # Never between two of the same start: the client asks for what comes after that moment.
                 if count >= 150 or len(result) >= 256 * 1024:
@@ -161,7 +167,7 @@ def subtitle_page(stream, after, *, complete=False):
             count += 1
             result.extend(cue)
             result.extend(b'\n')
-        if not count:
+        if not unread:
             offset = stream.tell()
     return bytes(result), offset
 
@@ -2023,7 +2029,7 @@ class Media:
                 if after >= self.sub_after:
                     stream.seek(self.sub_offset)
                 complete = self.sub_complete or (self.sub_proc is not None and self.sub_proc.poll() == 0)
-                page, self.sub_offset = subtitle_page(stream, after, complete=complete)
+                page, self.sub_offset = subtitle_page(stream, after, pos=pos, complete=complete)
                 self.sub_after = after
                 return page
 
