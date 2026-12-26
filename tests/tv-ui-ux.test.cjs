@@ -236,6 +236,118 @@ test('on a phone the day of the next episode opens the one line of the home page
   assert.match(tv('tv.css'), /& \.hero-actions button:first-child \{ flex-shrink: 1; white-space: normal;/, 'the wider word gives way to the buttons beside it');
 });
 
+test('after a mark or a viewing all cards of the title say what the server knows, and no other card changes', async () => {
+  const label = {id: 5, media_type: 'tv', title: 'Show', available: true, season_number: 1, episode_number: 2, episode_label: 'S01 · E02', resume_ticks: 9, played_pct: 40, remaining_min: 7};
+  const now = {...label, episode_number: 3, episode_label: 'Next · S01 E03', next_up: true, resume_ticks: 0, played_pct: 0, remaining_min: undefined};
+  let answer;
+  for (const tab of ['home', 'mylist', 'search']) {
+    for (const how of ['mark', 'viewing']) {
+      const s = richSandbox({onFetch: async path => path.includes('/detail/') ? answer : path === '/api/tv/progress' ? {ok: true}
+        : path.includes('/season/') ? {season: {episodes: []}} : {}});
+      const [below, other, hero, found] = [{...label}, {...label, id: 6}, {...label}, {...label}];
+      const card = s.document.createElement('button'), line = s.document.createElement('span');
+      const inside = card.querySelector;
+      card.querySelector = selector => selector === '.card-sub' ? line : selector === '.card-surface' ? card : inside(selector);
+      card.insertAdjacentHTML = () => {};
+      card.media = found;
+      s.document.querySelectorAll = selector => selector === '[data-type][data-id]' ? [card] : [];
+      s.ui.renderHero(hero);
+      Object.assign(s.ui.state, {tab, rows: [{id: 'library', items: [other, below]}, {id: 'soon', items: []}]});
+      if (how === 'mark') {
+        const item = {...label};
+        s.ui.state.currentDetail = item;
+        s.ui.renderDetailButtons(item);
+        s.document.querySelector('#detail-watched-btn').click();
+        await flush();
+        assert.equal(below.played, undefined, 'the title page itself keeps its episode, the shelves wait for the server');
+        s.ui.closeDetail();
+      } else s.ui.player.hooks.restore({item: {...label}, advancing: false, body: {season: 1, episode: 2}, play: {duration: 1000}}, {pos: 1000, ended: true});
+      const later = async () => {
+        const [timer] = [...s.timers.keys()].filter(t => t.delay === 450).slice(-1);
+        s.timers.clear();
+        await timer.fn();
+        await flush();
+      };
+      answer = {ok: false};
+      await later();
+      assert.notEqual(below.episode_number, 3, 'no answer changes nothing');
+      answer = {item: now};
+      s.ui.scheduleContinueRefresh();
+      await later();
+      for (const media of [below, hero, found]) {
+        assert.deepEqual([media.episode_number, media.next_up, media.resume_ticks, media.remaining_min], [3, true, 0, undefined], tab + ' ' + how);
+      }
+      assert.equal(line.innerHTML, 'Next · S01 E03');
+      assert.equal(text(s.document.querySelector('#hero-actions .play-action').innerHTML), 'Play S01·E03');
+      assert.deepEqual(other, {...label, id: 6});
+      const asked = path => s.requests.filter(r => r.path.startsWith(path)).length;
+      assert.equal(asked('/api/tv/detail/tv/5'), 2);
+      assert.equal(asked('/api/tv/home') > 0, tab !== 'search');
+      s.ui.scheduleContinueRefresh();
+      await later();
+      assert.equal(asked('/api/tv/detail/tv/5'), 2, 'once is enough');
+    }
+  }
+});
+
+test('refreshTouched keeps continue episode name, updates download progress and frame art, and retries after failure', async () => {
+  const e2 = {id: 5, media_type: 'tv', title: 'Show', available: true, status: 'available', download_progress: 0, download_speed: 0, download_eta: 0,
+    poster: '/api/tv/frame/tv-5-1-2', backdrop: '/api/tv/frame/tv-5-1-2',
+    season_number: 1, episode_number: 2, episode_label: 'S01 · E02', episode_name: 'Old', resume_ticks: 9, played_pct: 40, remaining_min: 7};
+  const e3Home = {...e2, episode_number: 3, episode_label: 'Next · S01 E03', episode_name: 'The Return', next_up: true,
+    status: 'downloading', download_progress: 43, download_speed: 1e6, download_eta: 60,
+    poster: '/api/tv/frame/tv-5-1-3', backdrop: '/api/tv/frame/tv-5-1-3',
+    resume_ticks: 0, played_pct: 0, remaining_min: undefined};
+  const e3Detail = {...e3Home, episode_name: undefined};
+  let detailResp = {ok: false};
+  const s = richSandbox({onFetch: async path => path.includes('/detail/') ? detailResp
+    : path.startsWith('/api/tv/home') ? {rows: [{id: 'continue-watching', title: 'Continue', style: 'landscape', items: [{...e3Home}]}]}
+    : path === '/api/tv/progress' ? {ok: true}
+    : path.includes('/season/') ? {season: {episodes: []}} : {}});
+  const contItem = {...e3Home};
+  const libItem = {...e2};
+  const contCard = s.document.createElement('button'), contLine = s.document.createElement('span');
+  const libCard = s.document.createElement('button'), libLine = s.document.createElement('span');
+  const libImg = s.document.createElement('img');
+  libImg.setAttribute('src', '/api/tv/frame/tv-5-1-2');
+  libImg.src = '/api/tv/frame/tv-5-1-2';
+  for (const [c, l, m, img] of [[contCard, contLine, contItem, null], [libCard, libLine, libItem, libImg]]) {
+    const inside = c.querySelector;
+    c.querySelector = sel => sel === '.card-sub' ? l : sel === '.card-img' ? img : sel === '.card-surface' ? c : inside(sel);
+    c.insertAdjacentHTML = () => {};
+    c.media = m;
+  }
+  s.document.querySelectorAll = sel => sel === '[data-type][data-id]' ? [contCard, libCard] : [];
+  Object.assign(s.ui.state, {tab: 'home', rows: [{id: 'continue-watching', items: [contItem]}, {id: 'library', items: [libItem]}]});
+  const item = {...e2};
+  s.ui.state.currentDetail = item;
+  s.ui.renderDetailButtons(item);
+  s.document.querySelector('#detail-watched-btn').click();
+  await flush();
+  s.ui.closeDetail();
+  const runTimer = async () => {
+    const [timer] = [...s.timers.keys()].filter(t => t.delay === 450).slice(-1);
+    assert.ok(timer, 'continue refresh scheduled');
+    s.timers.clear();
+    await timer.fn();
+    await flush();
+  };
+  await runTimer();
+  assert.equal(s.ui.state.playbackDirty, true, 'failed detail keeps playbackDirty true even when home succeeded');
+  detailResp = {item: e3Detail};
+  s.ui.closeDetail();
+  await runTimer();
+  assert.equal(contItem.episode_name, 'The Return');
+  assert.equal(contLine.innerHTML, 'Next · S01 E03 · The Return');
+  assert.equal(libItem.episode_name, undefined);
+  assert.equal(libItem.download_progress, 43);
+  assert.equal(libItem.download_speed, 1e6);
+  assert.equal(libItem.download_eta, 60);
+  assert.equal(libItem.backdrop, '/api/tv/frame/tv-5-1-3');
+  assert.equal(libImg.src, '/api/tv/frame/tv-5-1-3');
+  assert.equal(s.ui.state.playbackDirty, false);
+});
+
 test('the card of an episode already seen gives way to the one its title page can go on with', async () => {
   const f = fixture({local: [1, 2, 3]});
   const card = {...f.detail, available: true, played: true, next_up: false, season_number: 1, episode_number: 2, episode_label: 'S01 · E02'};
