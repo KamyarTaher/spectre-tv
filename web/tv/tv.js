@@ -1139,6 +1139,20 @@
     for (const old of $$('.card-badges, .card-progress', surface)) old.remove();
     surface.classList.toggle('has-progress', inProgress(card.media));
     surface.insertAdjacentHTML('beforeend', cardStatus(card.media, card.classList.contains('card-top10-wrap')));
+    const line = $('.card-sub', card);
+    if (line) line.innerHTML = cardLine(card.media);
+    const isPoster = card.classList.contains('card-poster') || card.classList.contains('card-top10-wrap');
+    const frameSrc = isPoster ? (card.media.poster || card.media.backdrop)
+      : (card.media.episode_still || card.media.backdrop || card.media.poster);
+    if (frameSrc && frameSrc.startsWith('/api/tv/frame/')) {
+      const img = $('.card-img', card);
+      if (img && (img.getAttribute?.('src') || img.src || '').startsWith('/api/tv/frame/') && img.getAttribute?.('src') !== frameSrc) {
+        img.src = frameSrc;
+      }
+      if (card.dataset && typeof card.dataset.thumb === 'string' && card.dataset.thumb.startsWith('/api/tv/frame/')) {
+        card.dataset.thumb = frameSrc;
+      }
+    }
   }
 
   function tmdbSize(src, size) {
@@ -1201,6 +1215,14 @@
     return src ? `<img class="${cls}" src="${esc(src)}" loading="${eager ? 'eager' : 'lazy'}" decoding="async" alt="${esc(alt)}">` : '';
   }
 
+  function cardLine(item) {
+    const remaining = item.remaining_min ? fmtRuntime(item.remaining_min) + ' left' : '';
+    const epTail = remaining || (item.episode_name ? item.episode_name : '');
+    return (!returning(item) && (item.available || inProgress(item) || item.next_up) && (item.episode_label || epTail)
+      ? [item.episode_label, typo(epTail)] : arrival(item) ? [arrival(item)]
+      : [item.year, item.media_type === 'tv' ? 'Series' : (item.genres || [])[0]]).filter(Boolean).map(esc).join(' · ');
+  }
+
   function cardMarkup(item, style, eager, load) {
     const ranked = style === 'top10';
     const name = esc(typo(item.title));
@@ -1214,12 +1236,7 @@
     const cls = ranked ? 'card-top10-wrap' + (num === 10 ? ' ten' : '') : 'card card-' + style;
     let info = '';
     if (!poster || !src) {
-      const remaining = item.remaining_min ? fmtRuntime(item.remaining_min) + ' left' : '';
-      const epTail = remaining || (item.episode_name ? item.episode_name : '');
-      const sub = (!returning(item) && (item.available || inProgress(item) || item.next_up) && (item.episode_label || epTail)
-        ? [item.episode_label, typo(epTail)] : arrival(item) ? [arrival(item)]
-        : [item.year, item.media_type === 'tv' ? 'Series' : (item.genres || [])[0]]).filter(Boolean).map(esc);
-      info = `<span class="card-info"><span class="card-title">${name}</span><span class="card-sub">${sub.join(' · ')}</span></span>`;
+      info = `<span class="card-info"><span class="card-title">${name}</span><span class="card-sub">${cardLine(item)}</span></span>`;
     }
     const image = load ? artwork(thumb, 'card-img', '', eager) : '';
     const deferred = !load && thumb ? ` data-thumb="${esc(thumb)}"` : '';
@@ -2303,6 +2320,7 @@
       let restoreFocusTarget = null;
       if (recorded) {
         state.playbackDirty = true;
+        touched.set(mediaKey(item), item);
         const pct = 100 * payload.pos / session.play.duration;
         const length = session.play.duration, tv = item.media_type === 'tv', outro = session.play.segments?.outro;
         const played = payload.ended || pct >= (tv ? 90 : 92) ||
@@ -2313,22 +2331,12 @@
         if (played && tv) Object.assign(fields, {next_up: false, episode_label: `S${pad(session.body.season)} · E${pad(session.body.episode)}`});
         const same = m => m && mediaKey(m) === mediaKey(item) && (m.media_type !== 'tv' ||
           (m.season_number === session.body.season && m.episode_number === session.body.episode));
-        // The shelves further down have no cards yet, their titles change all the same.
         const shelved = state.rows.flatMap(row => row.items || []);
-        for (const media of shelved) if (same(media)) Object.assign(media, fields);
-        for (const card of $$('[data-type][data-id]')) {
-          if (same(card.media)) { Object.assign(card.media, fields); updateCardStatus(card); }
-        }
+        updateCards(same, fields);
         if (same(state.currentDetail)) {
           Object.assign(state.currentDetail, fields);
           updatePrimary(state.currentDetail);
           $('#detail-meta').innerHTML = metadata(state.currentDetail, true);
-        }
-        if (same(state.heroItem)) {
-          Object.assign(state.heroItem, fields);
-          const btn = $('#hero-actions .play-action');
-          if (btn) btn.innerHTML = playLabel(state.heroItem, true);
-          $('#hero-meta').innerHTML = metadata(state.heroItem, false);
         }
         if (item.media_type === 'tv' && state.currentDetail && mediaKey(state.currentDetail) === mediaKey(item)
             && state.selectedSeason === session.body.season) {
@@ -2379,7 +2387,7 @@
       setFocus(focusTarget, restoreFocusTarget != null);
       resumeAfterOverlay();
       if (!document.hidden && state.tab !== 'settings') pollDownloads();
-      if (state.playbackDirty && activeScope().id === 'app' && ['home', 'movies', 'series', 'mylist'].includes(state.tab)) {
+      if (state.playbackDirty && activeScope().id === 'app' && ['home', 'movies', 'series', 'mylist', 'search'].includes(state.tab)) {
         scheduleContinueRefresh();
       }
     }
@@ -2649,6 +2657,7 @@
     }
     invalidateCatalog();
     state.playbackDirty = true;
+    touched.set(mediaKey(item), item);
     if (action === 'dismiss') {
       item.resume_ticks = 0;
       item.next_up = false;
@@ -3171,7 +3180,7 @@
     setFocus(origin, false);
     resumeAfterOverlay();
     if (state.listDirty && state.tab === 'mylist') { state.listDirty = false; return loadMyListView(state.page); }
-    if (state.playbackDirty && ['home', 'movies', 'series', 'mylist'].includes(state.tab)) {
+    if (state.playbackDirty && ['home', 'movies', 'series', 'mylist', 'search'].includes(state.tab)) {
       scheduleContinueRefresh();
     }
   }
@@ -4248,16 +4257,63 @@
     return settled.then(() => new Promise(resolve => requestAnimationFrame(resolve)));
   }
 
+  // The shelves further down have no cards yet, their titles change all the same.
+  function updateCards(same, fields) {
+    for (const media of new Set([state.heroItem, spotlight?.item, ...state.rows.flatMap(row => row.items || [])])) {
+      if (same(media)) Object.assign(media, fields);
+    }
+    for (const card of $$('[data-type][data-id]')) {
+      if (same(card.media)) { Object.assign(card.media, fields); updateCardStatus(card); }
+    }
+    if (!same(state.heroItem)) return;
+    const btn = $('#hero-actions .play-action');
+    if (btn) btn.innerHTML = playLabel(state.heroItem, true);
+    $('#hero-meta').innerHTML = metadata(state.heroItem, false);
+  }
+
+  // Titles seen or marked since. Only the server knows which episode comes next, and all their cards have to say the same.
+  const touched = new Map();
+  async function refreshTouched() {
+    const gen = cacheGen;
+    await Promise.all(Array.from(touched, async ([key, item]) => {
+      const r = await readCatalog(`/api/tv/detail/${item.media_type}/${item.id}`);
+      if (gen !== cacheGen || !r.ok || !r.data?.item) { state.playbackDirty = true; return; }     // The next visit asks again.
+      touched.delete(key);
+      const fresh = r.data.item;
+      const fields = {};
+      for (const name of ['available', 'status', 'play', 'played', 'played_pct', 'resume_ticks', 'remaining_min', 'next_up',
+        'season_number', 'episode_number', 'episode_label', 'next_air_date',
+        'download_progress', 'download_speed', 'download_eta']) fields[name] = fresh[name];
+      if (fresh.episode_name) fields.episode_name = fresh.episode_name;
+      else {
+        updateCards(media => media && mediaKey(media) === key
+          && (media.season_number !== fresh.season_number || media.episode_number !== fresh.episode_number), {episode_name: undefined});
+      }
+      for (const name of ['poster', 'backdrop', 'backdrop_hd']) {
+        if (!fresh[name]) continue;
+        updateCards(media => media && mediaKey(media) === key && typeof media[name] === 'string'
+          && media[name].startsWith('/api/tv/frame/'), {[name]: fresh[name]});
+      }
+      updateCards(media => media && mediaKey(media) === key, fields);
+    }));
+  }
+
   function scheduleContinueRefresh() {
     clearTimeout(continueTimer);
     const targetTab = state.tab;
     const page = state.page;
     continueTimer = setTimeout(async () => {
       if (player.active || activeScope().id !== 'app' || state.tab !== targetTab || state.page !== page) return;
+      const gen = cacheGen;
+      let homeOk = false;
+      const synced = refreshTouched().then(() => { if (homeOk && !touched.size && gen === cacheGen) state.playbackDirty = false; });
+      if (targetTab === 'search') return;
       const r = await api('/api/tv/home?tab=' + targetTab + (targetTab === 'home' ? '&limit=1&offset=0' : ''));
       if (!r.ok || player.active || activeScope().id !== 'app' || state.tab !== targetTab || state.page !== page) return;
       if (!Array.isArray(r.data?.rows)) return;
-      state.playbackDirty = false;
+      homeOk = true;
+      if (!touched.size && gen === cacheGen) state.playbackDirty = false;
+      void synced;
       if (targetTab === 'mylist') {
         renderMyListRows(r.data.rows, true);
         return;
