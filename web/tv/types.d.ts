@@ -116,6 +116,8 @@ interface SpectreSegments {
   intro?: SpectreSegment;
   outro?: SpectreSegment;
   post_credits?: SpectreSegment;
+  /** Scenes of an anime that the original story does not have. */
+  fillers?: SpectreSegment[];
 }
 
 interface SpectreNextEpisode {
@@ -123,6 +125,7 @@ interface SpectreNextEpisode {
   episode: number;
   name?: string;
   ready?: boolean;
+  filler?: 'full' | 'half' | null;
 }
 
 interface SpectrePlayInfo {
@@ -146,6 +149,9 @@ interface SpectrePlayInfo {
   subs: SpectreSubTrack[];
   segments?: SpectreSegments;
   next?: SpectreNextEpisode | null;
+  filler?: 'full' | 'half' | null;
+  /** After a filler episode, the first one that goes on with the story. */
+  next_story?: SpectreNextEpisode | null;
 }
 
 interface SpectreSeasonSummary {
@@ -177,6 +183,7 @@ interface SpectreEpisode {
   status?: string;
   download_progress?: number;
   play?: { state?: string };
+  filler?: 'full' | 'half' | null;
   [key: string]: any;
 }
 

@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from dataclasses import dataclass
 
-from . import core, tv_db, tv_library, tv_segments, tv_thumbs, tv_trailer
+from . import core, tv_db, tv_fillers, tv_library, tv_segments, tv_thumbs, tv_trailer
 from .config import LANG
 from .sources.base import file_identity
 from .tv_stream_media import (
@@ -199,6 +199,7 @@ class Session:
         self.thumbs, self.thumbs_check = None, 0
         self.remote_segments = {}
         self.credits_length = 0
+        self.fillers, self.filler_scenes, self.next_story = {}, None, None
         self.imdb_id = body.get('imdb_id')
         self.title = body.get('title', '')
         self.original_title = body.get('original_title', '')
@@ -579,6 +580,8 @@ class Session:
         threading.Thread(target=probe, daemon=True).start()
         if self.key[0] == 'tv' and core.settings.introdb:
             threading.Thread(target=self.load_segments, daemon=True).start()
+        if self.key[0] == 'tv' and not self.held:
+            threading.Thread(target=self.load_fillers, daemon=True).start()
         if self.key[0] == 'tv' and not self.next:
             def warm_next():
                 try:
@@ -598,6 +601,30 @@ class Session:
                 self.credits_length = tv_segments.credits_length(imdb, self.key[1], self.key[2])
         except Exception:
             pass  # The probe and chapter markers remain independently usable.
+
+    def load_fillers(self):
+        def following(key):
+            if self.closing:
+                return None
+            try:
+                return tv_library.next_episode(key, fetch=True)
+            except Exception:
+                return None     # The season after the last one does not exist.
+
+        try:
+            from .tv_catalog import is_anime
+            if not is_anime(self.key[1]):
+                return
+            tv_fillers.warm(self.key[1], wait=30)
+            known = self.fillers = tv_fillers.cached(self.key[1]) or {}
+            if tv_fillers.kind(known, *self.key[2:]) == 'full':
+                self.next_story = tv_fillers.next_story(self.key, known, following=following)
+                return
+            number = (known.get('numbers') or {}).get('%d:%d' % self.key[2:])
+            if number and not self.closing:
+                self.filler_scenes = tv_fillers.scenes(self.key[1], *self.key[2:], number)
+        except Exception as exc:
+            log.info('No filler marks key=%s: %s', self.key, reason(exc))
 
     def remember(self, body):
         if 'subtitle_size' in body:
@@ -966,8 +993,14 @@ class Session:
         if self.credits_length and duration and 'outro' not in segments:
             segments['outro'] = dict(start=duration - self.credits_length, end=duration, confidence=0, guess=True)
         win = m.local_window()
-        play_out = dict(play, next=self.next if self.prefs['prefetch'] else None, segments=segments,
-                        subtitle_size=self.prefs['subtitle_size'])
+        fillers = tv_fillers.fitting(self.filler_scenes, duration)
+        if fillers:
+            segments['fillers'] = fillers
+        following = self.next if self.prefs['prefetch'] else None
+        if following and self.fillers:
+            following = dict(following, filler=tv_fillers.kind(self.fillers, following['season'], following['episode']))
+        play_out = dict(play, next=following, segments=segments, subtitle_size=self.prefs['subtitle_size'],
+                        filler=tv_fillers.kind(self.fillers, *self.key[2:]), next_story=self.next_story)
         if win is not None:
             play_out['local_window'] = win
         play_out['thumbs'] = self._thumbs()
@@ -1272,6 +1305,8 @@ class Manager:
     def _opened(self, session, hold):
         if session.held and not hold:
             session.held = False        # OK was pressed: from here on it is a viewing like any other.
+            if session.key[0] == 'tv':
+                threading.Thread(target=session.load_fillers, daemon=True).start()
             self.publish_active()
             self.protect()
         return session.snapshot()

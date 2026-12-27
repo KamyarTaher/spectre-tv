@@ -204,8 +204,10 @@ body.booting #app, #launch.projecting + #app {
 }
 .hero-bg-layer img, .detail-backdrop img {
   position: absolute; inset: 0 auto 0 0; width: 110%; height: 100%; object-fit: cover; object-position: center 32%;
-  animation: reveal 160ms ease-out both;
+  animation: reveal 160ms ease-out backwards;
 }
+/* Never "both": the television then keeps a layer of its own for every picture that has faded in, some seventy
+   on Home, and moves at half speed. */
 @keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
 /* The hero shows the full width of its picture on the right, heads included and below the navigation.
    A left scrim that starts opaque joins it to the page. */
@@ -322,7 +324,7 @@ body.booting #app, #launch.projecting + #app {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   box-shadow: inset 0 0 0 1px #ffffff1f; z-index: 2;
 }
-.card-img, .cast-photo, .still-img { display: block; width: 100%; height: 100%; object-fit: cover; animation: reveal 160ms ease-out both; }
+.card-img, .cast-photo, .still-img { display: block; width: 100%; height: 100%; object-fit: cover; animation: reveal 160ms ease-out backwards; }
 .card-landscape .card-surface::before {
   content: ""; position: absolute; inset: 0; z-index: 1;
   background: linear-gradient(transparent 18%, #05060948 40%, #050609ae 63%, #050609f5);
@@ -548,6 +550,9 @@ body.booting #app, #launch.projecting + #app {
 }
 .ep-meta-right {
   flex: none; display: inline-flex; align-items: center; gap: .78rem; white-space: nowrap;
+}
+.ep-filler {
+  padding: .16rem .6rem; border-radius: 2rem; background: #ffffff1f; color: #e9ecf4; font-size: .82rem; font-weight: 700;
 }
 .ep-runtime {
   color: var(--muted); font-size: .95rem; font-weight: 600;
@@ -1176,4 +1181,33 @@ html.is-mobile {
 html:is(.is-touch,.is-desktop) {
   & button, & .focusable { touch-action: manipulation; }
   & button:active { transform: scale(.97); }
+}
+
+/* Keep focus changes local to the moving control. A list can scroll on the compositor
+   while the next set of artwork is prepared. */
+html.is-webos {
+  & :is(.focusable, .nav-btn, .kb-key, .episode-row, .ep-badge, .row-title, .settings-drawer-toggle, .cast-card),
+  & .row-header::before, & .focusable::before, & .focusable::after { transition: none; }
+  & .row-track > .focusable:not([data-place]), & .catalog-track .row-track, & .row-header,
+  & .nav-btn, & .hero-actions, & .detail-actions .focusable, & .detail-topbar, & .season-btn,
+  & .settings-card, & .settings-drawer-toggle, & .search-suggest-bar,
+  & .short-season .episode-row { will-change: transform; }
+  & .card.focused { box-shadow: 0 0 0 .22rem white; }
+  & .catalog-track .card.focused, & .episode-row.focused { transform: none; }
+  & .topbar::before { transition: none; }
+  & .loader.late { animation-delay: 300ms, 300ms; }
+  /* Lists the television moves as one picture. Without this it draws them anew for every step. */
+  & :is(#episodes-list, #season-tabs, #detail-scroll, #search-results, #releases-list, #view-mylist, #view-settings, .hero-content) { will-change: transform; }
+  /* Only the two keys changing colour should be painted. A full keyboard repaint took
+     several frames on the LG. Keep the posters still until their replacements arrive. */
+  & .search-left, & .tv-keyboard, & .kb-key, & .search-results-head,
+  & .poster-grid .card.near, & :is(.similar-grid, .cast-row) > .focusable { will-change: transform; }
+  & .kb-key.focused, & .kb-key.pressed { transform: none; }
+  & .season-tabs { -webkit-mask-image: none; mask-image: none; }
+  & .search-results-head[aria-busy="true"], & .poster-grid[aria-busy="true"] { opacity: 1; transition: none; }
+  & .card-img, & .cast-photo, & .still-img, & .hero-bg-layer img, & .detail-backdrop img { animation: none; }
+  & .episode-row.focused { box-shadow: 0 0 0 .16rem #fff; }
+  /* Match the skipped row height, including the still, vertical padding and border. */
+  & .episode-slot { flex: none; height: calc(9.45rem + 1.44rem + 2px); }
+  & .episode-row { content-visibility: auto; contain-intrinsic-block-size: auto 9.45rem; }
 }

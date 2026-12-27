@@ -81,7 +81,7 @@ html.native-video, html.native-video body, html.native-video #player, html.nativ
 #p-controls .p-turn { position: absolute; width: 2.3rem; height: 2.3rem; }
 #p-forward .p-turn { transform: scaleX(-1); }
 #p-tracks { margin-left: auto; }
-#p-tracks, #p-next { padding-inline: 1.43rem; }
+#p-tracks, #p-next, #p-filler { padding-inline: 1.43rem; }
 .p-vol-wrap {
   display: inline-flex; align-items: center; gap: .55rem; padding-right: .85rem;
   height: 3.54rem; border-radius: 4rem; background: #17191fd9;
@@ -281,7 +281,7 @@ html.native-video, html.native-video body, html.native-video #player, html.nativ
   .p-vol-wrap { height: 3.4rem; min-height: 40px; padding-right: .65rem; }
   #p-vol { width: 5rem; }
   #p-tracks { margin-left: 0; }
-  #p-tracks, #p-next { padding-inline: 1rem; }
+  #p-tracks, #p-next, #p-filler { padding-inline: 1rem; }
   #p-subs { font-size: 1.6rem; bottom: 5%; }
   #player.subs-large #p-subs { font-size: 2.1rem; }
   #player.osd-on #p-subs { transform: translateY(-22vh); }
@@ -358,7 +358,7 @@ html:is(.is-touch,.is-desktop) {
 @media (max-width: 1200px) {
   html:is(.is-touch,.is-desktop) {
     & #p-controls { justify-content: center; gap: .65rem; }
-    & #p-controls :is(#p-tracks,#p-next) { padding: 0; font-size: 0; width: 50px; gap: 0; }
+    & #p-controls :is(#p-tracks,#p-next,#p-filler) { padding: 0; font-size: 0; width: 50px; gap: 0; }
     & #p-controls :is(#p-tracks,#p-fullscreen) { margin-left: 0; }
     & #p-times { font-size: 1rem; }
     & #p-remaining { font-size: .95rem; }
@@ -370,7 +370,7 @@ html:is(.is-touch,.is-desktop) {
     & #p-osd .p-header-right { display: none; }
     & #p-osd h2, & #p-episode { -webkit-line-clamp: 1; }
     & #p-osd header { gap: .72rem; }
-    & #p-back, & #p-controls :is(#p-toggle,#p-rewind,#p-forward,#p-pip,#p-airplay,#p-mute,#p-fullscreen,#p-tracks,#p-next) {
+    & #p-back, & #p-controls :is(#p-toggle,#p-rewind,#p-forward,#p-pip,#p-airplay,#p-mute,#p-fullscreen,#p-tracks,#p-next,#p-filler) {
       width: 46px; height: 46px;
     }
     & #p-controls { gap: .42rem; margin-top: .12rem; }
@@ -419,4 +419,10 @@ html:is(.is-touch,.is-desktop) {
     & #player.skip-on #p-subs { right: calc(var(--safe-right) + 16rem); }
     & #p-drawer { max-width: 100%; }
   }
+}
+
+/* The video and the gradient behind the controls stay still as the remote changes focus. */
+html.is-webos #player {
+  & #p-osd button, & #p-times, & #p-scrub, & #p-drawer { will-change: transform; }
+  & #p-controls button, & #p-back, & #p-drawer button, & #p-error button, & #p-skip { transition: none; }
 }

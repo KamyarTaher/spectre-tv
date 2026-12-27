@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import requests
-from . import core, tv_db, tv_library, tv_spotlights
+from . import core, tv_db, tv_fillers, tv_library, tv_spotlights
 from .config import LANGUAGE, LANG, REGION
 
 TMDB_BASE = os.environ.get('SPECTRE_TMDB_URL', 'https://api.themoviedb.org/3')
@@ -1665,7 +1665,7 @@ def warm_next_episodes():
     with tv_db.tv_db() as c:
         latest = c.execute('''SELECT tmdb_id, season, played, MAX(updated) FROM tv_progress
                               WHERE media_type='tv' AND tmdb_id<? GROUP BY tmdb_id''', (tv_library.LOCAL_ID,)).fetchall()
-    warmed = 0
+    warmed, began = 0, time.monotonic()
     for row in latest:
         for season in (row['season'], row['season'] + 1) if row['played'] else ():
             try:
@@ -1673,6 +1673,8 @@ def warm_next_episodes():
                 warmed += 1
             except Exception:
                 pass  # A season that does not exist yet answers 404.
+        if is_anime(row['tmdb_id']) and time.monotonic() - began < 120:
+            tv_fillers.warm(row['tmdb_id'], wait=40)
     return warmed
 
 
@@ -2044,6 +2046,8 @@ def get_details(media_type, tmdb_id, *, offline=False):
     } for c in (credits.get('cast') or [])[:12]]
 
     if media_type == 'tv':
+        if tv_fillers.is_anime(raw):
+            tv_fillers.warm(tmdb_id)        # The page asks for the episodes next.
         card['seasons_count'] = raw.get('number_of_seasons') or 0
         card['episodes_count'] = raw.get('number_of_episodes') or 0
         card['seasons'] = [{
@@ -2081,6 +2085,14 @@ def get_details(media_type, tmdb_id, *, offline=False):
     )[:14]
 
     return card
+
+
+def is_anime(tmdb_id):
+    """From what the pages left behind, without asking TMDB."""
+    key = ('tv', int(tmdb_id))
+    keys = [_tmdb_cache_key(f'/tv/{key[1]}', params) for params in (_DETAIL_TMDB_PARAMS, _PREVIEW_TMDB_PARAMS)]
+    seen = [*tv_db.tmdb_many(keys, allow_stale=True).values(), *_title_metadata([key], offline=True).values()]
+    return any(tv_fillers.is_anime(raw) for raw in seen)
 
 
 def get_season_episodes(tmdb_id, season_number):
@@ -2126,6 +2138,11 @@ def get_season_episodes(tmdb_id, season_number):
             'download_eta': dl.get('eta', 0),
             **{k: prog.get(k, 0) for k in ('played', 'played_pct', 'remaining_min', 'resume_ticks')},
         })
+    if is_anime(tmdb_id):
+        tv_fillers.warm(tmdb_id, patience=2.5)
+    labels = tv_fillers.cached(tmdb_id)
+    for e in episodes:
+        e['filler'] = tv_fillers.kind(labels, int(season_number), e['episode_number'])
     aired = sum(e['is_aired'] for e in episodes)
     watched_count = sum(1 for e in episodes if e.get('played'))
     available_count = sum(1 for e in episodes if e.get('available'))
