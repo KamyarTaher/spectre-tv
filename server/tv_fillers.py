@@ -7,6 +7,7 @@ import datetime
 import difflib
 import html
 import logging
+import math
 import re
 import threading
 import time
@@ -221,9 +222,16 @@ def _marked(name):
     for show in [s for s in shows if plain(s['name']) == plain(name)][:3]:
         for e in _ask('query($i:ID!){findEpisodesByShowId(showId:$i){number absoluteNumber name baseDuration '
                       'timestamps{at type{name}}}}', i=show['id']):
-            marks = [(t['at'], t['type']['name']) for t in e.get('timestamps') or [] if t.get('at') is not None]
+            # An unknown boundary must never turn the following story into a filler scene.
+            stamps = e.get('timestamps') or []
+            if any(not isinstance(t, dict) or not isinstance(t.get('type'), dict) or not t['type'].get('name')
+                   or not isinstance(t.get('at'), (int, float)) or not math.isfinite(t['at']) for t in stamps):
+                continue
+            marks = [(t['at'], t['type']['name']) for t in stamps]
             length, title = e.get('baseDuration') or 0, plain(e.get('name'))
-            marked = length and runs(marks, length)
+            if not isinstance(length, (int, float)) or not math.isfinite(length) or length <= 0:
+                continue
+            marked = runs(marks, length)
             if marked and title and not re.fullmatch(r'episode \d+', title):
                 found.append([title, e.get('absoluteNumber') or e.get('number'), length, marked])
     return found
@@ -252,12 +260,15 @@ def scenes(tmdb_id, season, episode, number):
         return None
     listed = tmdb_get(f'/tv/{tmdb_id}/season/{season}', {'language': 'en-US'}, ttl=WEEK).get('episodes') or []
     title = plain(next((e.get('name') for e in listed if e.get('episode_number') == episode), ''))
-    found = next((k for k in known if difflib.SequenceMatcher(None, k[0], title).ratio() >= .8), None)
-    return dict(duration=found[2], scenes=found[3]) if found else None
+    score, found = max(((difflib.SequenceMatcher(None, k[0], title).ratio(), k) for k in known), key=lambda pair: pair[0])
+    return dict(duration=found[2], scenes=found[3]) if score >= .8 else None
 
 
 def fitting(marked, duration):
     """The scenes, when this file has the length they were marked on: another cut would hide the story."""
-    if not marked or not duration or abs(marked['duration'] - duration) > 2:
+    length = marked.get('duration') if isinstance(marked, dict) else None
+    if not isinstance(length, (int, float)) or not math.isfinite(length) or length <= 0:
+        return []
+    if not duration or abs(length - duration) > 2:
         return []
     return [dict(start=a, end=min(b, duration)) for a, b in marked['scenes'] if a < duration - SHORTEST]

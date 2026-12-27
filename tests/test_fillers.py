@@ -206,11 +206,14 @@ class Scenes(Fixture):
         self.assertEqual(tv_fillers.fitting(marked, 1441)[0], dict(start=200, end=500))
         self.assertEqual(tv_fillers.fitting(marked, 1420), [], 'another cut has the story elsewhere')
         self.assertEqual(tv_fillers.fitting(None, 1440), [])
+        for duration in (None, 0, '1440', float('nan')):
+            self.assertEqual(tv_fillers.fitting(dict(marked, duration=duration), 1440), [])
 
     def test_marks_that_say_too_little_are_left_out(self):
         marks = [dict(at=0, type=dict(name='Filler')), dict(at=300, type=dict(name='Canon'))]
         whole = dict(number='1', absoluteNumber='25', name='Name 1', baseDuration=1440, timestamps=marks)
-        for change in (dict(baseDuration=None), dict(name=''), dict(name='Episode 1'), dict(timestamps=None), {}):
+        for change in (dict(baseDuration=None), dict(name=''), dict(name='Episode 1'), dict(timestamps=None),
+                       dict(timestamps=marks + [dict(at=120, type=None)]), dict(timestamps=[None]), {}):
             answers = [[dict(id='a', name='Hero x School')], [dict(whole, **change)]]
             with patch.object(tv_fillers, '_ask', side_effect=answers):
                 self.assertEqual(len(tv_fillers._marked('Hero x School')), 0 if change else 1)

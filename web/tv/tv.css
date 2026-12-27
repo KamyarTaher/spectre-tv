@@ -1182,3 +1182,32 @@ html:is(.is-touch,.is-desktop) {
   & button, & .focusable { touch-action: manipulation; }
   & button:active { transform: scale(.97); }
 }
+
+/* Keep focus changes local to the moving control. A list can scroll on the compositor
+   while the next set of artwork is prepared. */
+html.is-webos {
+  & :is(.focusable, .nav-btn, .kb-key, .episode-row, .ep-badge, .row-title, .settings-drawer-toggle, .cast-card),
+  & .row-header::before, & .focusable::before, & .focusable::after { transition: none; }
+  & .row-track > .focusable:not([data-place]), & .catalog-track .row-track, & .row-header,
+  & .nav-btn, & .hero-actions, & .detail-actions .focusable, & .detail-topbar, & .season-btn,
+  & .settings-card, & .settings-drawer-toggle, & .search-suggest-bar,
+  & .short-season .episode-row { will-change: transform; }
+  & .card.focused { box-shadow: 0 0 0 .22rem white; }
+  & .catalog-track .card.focused, & .episode-row.focused { transform: none; }
+  & .topbar::before { transition: none; }
+  & .loader.late { animation-delay: 300ms, 300ms; }
+  /* Lists the television moves as one picture. Without this it draws them anew for every step. */
+  & :is(#episodes-list, #season-tabs, #detail-scroll, #search-results, #releases-list, #view-mylist, #view-settings, .hero-content) { will-change: transform; }
+  /* Only the two keys changing colour should be painted. A full keyboard repaint took
+     several frames on the LG. Keep the posters still until their replacements arrive. */
+  & .search-left, & .tv-keyboard, & .kb-key, & .search-results-head,
+  & .poster-grid .card.near, & :is(.similar-grid, .cast-row) > .focusable { will-change: transform; }
+  & .kb-key.focused, & .kb-key.pressed { transform: none; }
+  & .season-tabs { -webkit-mask-image: none; mask-image: none; }
+  & .search-results-head[aria-busy="true"], & .poster-grid[aria-busy="true"] { opacity: 1; transition: none; }
+  & .card-img, & .cast-photo, & .still-img, & .hero-bg-layer img, & .detail-backdrop img { animation: none; }
+  & .episode-row.focused { box-shadow: 0 0 0 .16rem #fff; }
+  /* Match the skipped row height, including the still, vertical padding and border. */
+  & .episode-slot { flex: none; height: calc(9.45rem + 1.44rem + 2px); }
+  & .episode-row { content-visibility: auto; contain-intrinsic-block-size: auto 9.45rem; }
+}

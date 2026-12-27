@@ -731,9 +731,11 @@ window.createSpectrePlayer = function (ui) {
     showFiller(filler == null ? '' : whole ? 'Skip filler' : 'Skip filler scene');
     // Half a minute in all for each: whoever lets it pass, resumes later or goes back gets OK as pause again.
     const spent = s.fillerSpent ||= new Map();
+    if (s.fillerAt && s.fillerAt.key === filler) {
+      spent.set(filler, (spent.get(filler) || 0) + Math.abs(pos - s.fillerAt.pos));
+    }
     const offered = !kind && !outro && filler != null && (spent.get(filler) || 0) < 30 && (!whole || pos < 300);
-    if (offered && s.fillerAt != null) spent.set(filler, (spent.get(filler) || 0) + Math.abs(pos - s.fillerAt));
-    s.fillerAt = offered ? pos : null;
+    s.fillerAt = offered ? {key: filler, pos} : null;
     if (offered && !whole) s.skip = s.fillerScene;
     if (s.skip) aim(skipEnd(s, s.skip), true);
     pill.hidden = !kind && !offered && !(outro && s.body.media_type === 'movie');
@@ -2232,6 +2234,7 @@ window.createSpectrePlayer = function (ui) {
   });
   // The controls of the system (full screen, picture in picture, AirPlay) move the film without asking here.
   video.addEventListener('seeking', () => {
+    if (session) session.fillerAt = null;
     if (!television && session && session.seekingTo == null) session.startAt = null;
   });
   video.addEventListener('seeked', () => {

@@ -420,3 +420,9 @@ html:is(.is-touch,.is-desktop) {
     & #p-drawer { max-width: 100%; }
   }
 }
+
+/* The video and the gradient behind the controls stay still as the remote changes focus. */
+html.is-webos #player {
+  & #p-osd button, & #p-times, & #p-scrub, & #p-drawer { will-change: transform; }
+  & #p-controls button, & #p-back, & #p-drawer button, & #p-error button, & #p-skip { transition: none; }
+}

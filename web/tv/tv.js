@@ -341,6 +341,7 @@
 
   function scrollEpisodeIntoView(list, row) {
     if (!list) return;
+    stopScroll(list);
     if (row && list.firstElementChild) {
       list.scrollTop = Math.max(0, row.offsetTop - list.firstElementChild.offsetTop - (television ? 4 : 0));
     } else {
@@ -380,11 +381,27 @@
     return boxes.get(el);
   }
 
+  // Between two parts of a page the television gets the time to draw, and to hear the next key.
+  const breath = () => new Promise(resolve => setTimeout(resolve, 40));
+
+  // Keep unfinished lists alive across playback, but mount no artwork behind the decoder.
+  let playbackDone, resumePage;
   const motions = new WeakMap();
-  function stopScroll(el) {
+  // A list hidden in the middle of its movement never says that it has arrived.
+  function moving(el) {
     const motion = motions.get(el);
-    if (motion) cancelAnimationFrame(motion.frame);
+    if (motion?.until < performance.now()) stopScroll(el);
+    return motions.get(el);
+  }
+  function stopScroll(el, retarget = false) {
+    const motion = motions.get(el);
+    if (!motion) return;
     motions.delete(el);
+    if (motion.done) {
+      el.removeEventListener('scrollend', motion.done);
+      // A reversal can happen before the first scroll event, with the old destination still pending.
+      if (!retarget) el.scrollTo({left: el.scrollLeft, top: el.scrollTop, behavior: 'instant'});
+    } else cancelAnimationFrame(motion.frame);
   }
 
   function scrollToPoint(el, pos) {
@@ -394,19 +411,34 @@
     const size = horizontal ? b.width : b.height;
     const limit = (horizontal ? b.scrollWidth : b.scrollHeight) - size;
     const target = Math.max(0, Math.min(limit, horizontal ? pos.left : pos.top));
-    if (motions.get(el)?.target === target) return;
-    stopScroll(el);
+    const previous = moving(el);
+    if (previous?.target === target) return;
     const start = el[prop];
     const distance = target - start;
-    if (!distance) return;
-    if (reducedMotion.matches || Math.abs(distance) < 2 || Math.abs(distance) > size) {
+    if (!distance) return stopScroll(el);
+    stopScroll(el);
+    if (reducedMotion.matches || Math.abs(distance) < 2 || Math.abs(distance) > size * 1.5) {
       el[prop] = target;
       return;
     }
     const motion = { target };
+    // Restarting native easing on each repeat strands the focus several rows off screen.
+    // Let the compositor handle an isolated press, then follow repeats on the shorter curve.
+    if (television && 'onscrollend' in window && !previous) {
+      // The television moves the list by itself, whatever the page is busy with.
+      motion.until = performance.now() + 900;
+      motions.set(el, motion);
+      motion.done = () => {
+        if (motions.get(el) === motion && Math.abs(el[prop] - target) < 2) stopScroll(el, true);
+      };
+      el.addEventListener('scrollend', motion.done);
+      el.scrollTo({[horizontal ? 'left' : 'top']: target, behavior: 'smooth'});
+      return;
+    }
     const time = performance.now();
+    const duration = television && previous ? 110 : 150;
     const tick = now => {
-      const t = Math.min(1, Math.max(0, (now - time) / 150));
+      const t = Math.min(1, Math.max(0, (now - time) / duration));
       el[prop] = target - distance * (1 - t) ** 3;
       if (t < 1) motion.frame = requestAnimationFrame(tick);
       else motions.delete(el);
@@ -418,12 +450,16 @@
   function reveal(el, area, margin, horizontal = false) {
     const frame = layoutBox(area);
     const item = layoutBox(el);
+    if (television && (area.id === 'search-results' || area.id === 'episodes-list')) {
+      // Keep the next row within reach while the current movement finishes.
+      margin = Math.max(0, Math.min(item.height + margin, (frame.height - item.height) / 2));
+    }
     const start = horizontal ? item.left - frame.left : item.top - frame.top;
     const min = start + (horizontal ? item.width - frame.width : item.height - frame.height) + margin;
     const max = start - margin;
     // During a held D-pad input, keep aiming at the pending destination.
     // Sampling an intermediate frame would strand the section halfway up.
-    const current = motions.get(area)?.target ?? (horizontal ? area.scrollLeft : area.scrollTop);
+    const current = moving(area)?.target ?? (horizontal ? area.scrollLeft : area.scrollTop);
     const target = Math.min(max, Math.max(min, current));
     scrollToPoint(area, horizontal ? { left: target } : { top: target });
   }
@@ -461,6 +497,7 @@
   function setFocus(el, scroll = true) {
     const scope = activeScope();
     if (!visible(el) || !scope.contains(el)) return;
+    if (el.dataset?.place === 'poster' && el.closest('#search-results')) fillPlace(el);
     const prev = state.focusedEl;
     if (el === prev && el === document.activeElement && !scroll) return;
     if (el !== prev && !(el.shelf && el.shelf.catalog)) cancelPreview();
@@ -503,6 +540,10 @@
       }
     } else if (el.episode) updateEpisodeState(el);
     if (state.tab === 'search' && scope === app) {
+      if (el !== prev) {
+        state.enterSearchFrom = null;
+        if (television && prev && el.closest('#tv-keyboard')) pauseSearchPaint();
+      }
       const head = $('#search-results-head');
       if (head) {
         if (el.closest && el.closest('#search-results') && el.media) {
@@ -764,6 +805,13 @@
       const target = moveInLines(gridLines($('.search-left')), el, dir, true);
       if (!target && dir === 'right') {
         state.searchOrigin = el;
+        // Right after a letter belongs to the new results, even if the old posters are still visible.
+        if (television && el.closest('#tv-keyboard') && (state.searchTimer || $('#search-results').hasAttribute('aria-busy'))) {
+          state.enterSearchFrom = el;
+          resumeSearchPaint();
+          if (state.searchTimer) runSearch($('#search-input').value);
+          return null;
+        }
         return $('#search-results .card') || barItems[0] || null;
       }
       return target;
@@ -1135,6 +1183,7 @@
   }
 
   function updateCardStatus(card) {
+    if (card.dataset.place) return;      // Drawn later, from the title as it is by then.
     const surface = $('.card-surface', card);
     for (const old of $$('.card-badges, .card-progress', surface)) old.remove();
     surface.classList.toggle('has-progress', inProgress(card.media));
@@ -1160,9 +1209,10 @@
   }
 
   const backdrops = new Map();
+  const shelfThumbs = new Map();
   const logos = new Map();
   function clearBackdrops() {
-    for (const kept of [backdrops, logos]) {
+    for (const kept of [backdrops, logos, shelfThumbs]) {
       for (const img of kept.values()) {
         if (img && !img.isConnected && img.removeAttribute) img.removeAttribute('src');
       }
@@ -1180,34 +1230,47 @@
     if (el.replaceChildren) el.replaceChildren();
     else el.innerHTML = '';
   }
+  function canWarmImages() {
+    return !document.hidden && !playbackSuspended && !navigator.connection?.saveData;
+  }
+
+  function warmImage(pool, url, limit) {
+    if (!url) return;
+    let img = pool.get(url);
+    if (img) pool.delete(url);
+    else {
+      img = new Image();
+      img.alt = '';
+      img.decoding = 'async';
+      img.fetchPriority = 'low';
+      img.src = url;
+      if (television) img.decode?.().catch(() => {});
+    }
+    pool.set(url, img);
+    if (pool.size > limit) {
+      const [oldest, old] = pool.entries().next().value;
+      if (!old.isConnected) old.removeAttribute('src');
+      pool.delete(oldest);
+    }
+  }
+
   function preloadNeighbors(el) {
     const row = el.parentElement;
-    if (!row || !row.classList.contains('row-track') || document.hidden || navigator.connection?.saveData) return;
-    const idx = el.column;
+    if (!row || !row.classList.contains('row-track') || !canWarmImages()) return;
     const total = row.children.length;
-    const current = tmdbSize(el.media.backdrop_hd || el.media.backdrop, 'w1280');
-    for (const offset of [-1, 1]) {
-      const targetIdx = total > 1 ? (idx + offset + total) % total : idx + offset;
-      const card = row.children[targetIdx];
-      if (!card || !card.media) continue;
-      const url = tmdbSize(card.media.backdrop_hd || card.media.backdrop, 'w1280');
-      if (!url || url === current) continue;
-      let img = backdrops.get(url);
-      if (img) backdrops.delete(url);
-      else {
-        img = new Image();
-        img.alt = '';
-        img.decoding = 'async';
-        img.fetchPriority = 'low';
-        img.src = url;
+    const near = [-1, 1].map(step => row.children[(el.column + step + total) % total]);
+    // Above and below use the same horizontal slot as the D-pad, including mixed row widths.
+    if (television && el.shelf?.catalog) {
+      for (const step of [-1, 1]) {
+        const dest = el.shelf.catalog.shelves[el.shelf.index + step];
+        if (dest?.track.childElementCount) near.push(nearestCard(dest, el));
       }
-      backdrops.set(url, img);
-      if (backdrops.size > 5) {
-        const oldestKey = backdrops.keys().next().value;
-        const oldest = backdrops.get(oldestKey);
-        if (oldest && !oldest.isConnected) oldest.removeAttribute('src');
-        backdrops.delete(oldestKey);
-      }
+    }
+    const current = television ? backdropURL(el.media) : tmdbSize(el.media.backdrop_hd || el.media.backdrop, 'w1280');
+    for (const card of near) {
+      if (!card?.media || (!card.media.backdrop_hd && !card.media.backdrop)) continue;
+      const url = television ? backdropURL(card.media) : tmdbSize(card.media.backdrop_hd || card.media.backdrop, 'w1280');
+      if (url !== current) warmImage(backdrops, url, 5);
     }
   }
 
@@ -1223,43 +1286,93 @@
       : [item.year, item.media_type === 'tv' ? 'Series' : (item.genres || [])[0]]).filter(Boolean).map(esc).join(' · ');
   }
 
-  function cardMarkup(item, style, eager, load) {
+  function thumbnail(item, style, row) {
+    const poster = style === 'poster' || style === 'top10';
+    const src = poster ? item.poster || item.backdrop : item.episode_still || item.backdrop || item.poster;
+    // At 1080p the two visible shelves use 334px landscapes and 130px posters.
+    // Larger images stall the decoder during held Down, especially the first poster shelf.
+    const compact = television && row?.catalog && window.innerWidth <= 1920;
+    const size = compact ? (poster ? 'w185' : 'w342')
+      : poster ? 'w342' : item.episode_still || television ? 'w500' : 'w780';
+    return tmdbSize(src, size);
+  }
+
+  // While Down is held the mounting timer can be cancelled at every step. Start the
+  // small images two moves ahead without building another row or loading the full catalogue.
+  function warmShelf(row) {
+    if (!row || row.track.childElementCount || !canWarmImages()) return;
+    const end = Math.min(row.data.items.length, row.first + row.columns);
+    for (let i = row.first; i < end; i++) {
+      warmImage(shelfThumbs, thumbnail(row.data.items[i], row.data.style, row), 24);
+    }
+  }
+
+  function cardMarkup(item, style, eager, load, row = null) {
     const ranked = style === 'top10';
     const name = esc(typo(item.title));
     const num = Number(item.rank) || 1;
     const poster = style === 'poster' || ranked;
-    const src = poster ? item.poster || item.backdrop : item.episode_still || item.backdrop || item.poster;
-    // A shelf slot is 334 px wide on the TV: w780 doubled the bytes and the memory for no visible gain.
-    const thumb = tmdbSize(src, poster ? 'w342' : item.episode_still || television ? 'w500' : 'w780');
+    const thumb = thumbnail(item, style, row);
     const digits = ranked ? `<svg class="top10-num" viewBox="0 0 150 250" preserveAspectRatio="none" aria-hidden="true">
       <text x="75" y="236" text-anchor="middle" textLength="${num === 1 ? 112 : 142}" lengthAdjust="spacingAndGlyphs">${num}</text></svg>` : '';
     const cls = ranked ? 'card-top10-wrap' + (num === 10 ? ' ten' : '') : 'card card-' + style;
     let info = '';
-    if (!poster || !src) {
+    if (!poster || !thumb) {
       info = `<span class="card-info"><span class="card-title">${name}</span><span class="card-sub">${cardLine(item)}</span></span>`;
     }
     const image = load ? artwork(thumb, 'card-img', '', eager) : '';
     const deferred = !load && thumb ? ` data-thumb="${esc(thumb)}"` : '';
     const label = poster ? ` aria-label="${ranked ? 'No. ' + num + ' · ' : ''}${name}"` : '';
     const progCls = inProgress(item) ? ' has-progress' : '';
-    return `<button type="button" class="${esc(cls)} focusable${src ? '' : ' missing'}"
-      data-id="${esc(item.id)}" data-type="${esc(item.media_type)}"${label}${deferred}>${digits}<span
-      class="card-surface${ranked ? ' top10-poster' : ''}${progCls}">${image}${info}${cardStatus(item, ranked)}</span></button>`;
+    const inside = `${digits}<span
+      class="card-surface${ranked ? ' top10-poster' : ''}${progCls}">${image}${info}${cardStatus(item, ranked)}</span>`;
+    if (load === 'inside') return inside;
+    return `<button type="button" class="${esc(cls)} focusable${thumb ? '' : ' missing'}"
+      data-id="${esc(item.id)}" data-type="${esc(item.media_type)}"${label}${deferred}>${inside}</button>`;
+  }
+
+  // A shelf holds up to two hundred titles and shows six. On the television the others are empty places of the
+  // right size until they come near: building them all took three frames at every step from shelf to shelf.
+  function cardPlace(item, style) {
+    const ranked = style === 'top10';
+    const cls = ranked ? 'card-top10-wrap' + (Number(item.rank) === 10 ? ' ten' : '') : 'card card-' + style;
+    return `<button type="button" class="${esc(cls)} focusable" data-id="${esc(item.id)}" data-type="${esc(item.media_type)}"
+      data-place="${esc(style)}" aria-label="${ranked ? 'No. ' + (Number(item.rank) || 1) + ' · ' : ''}${esc(typo(item.title))}"></button>`;
+  }
+
+  // The grid keeps real buttons for D-pad navigation. Decode posters only near the viewport.
+  let searchPosters;
+  function watchSearchPosters(grid) {
+    searchPosters?.disconnect();
+    searchPosters = null;
+    if (!television || typeof IntersectionObserver !== 'function') return;
+    searchPosters = new IntersectionObserver(async entries => {
+      if (playbackDone) await playbackDone;
+      for (const {target, isIntersecting} of entries) {
+        if (!grid.contains(target)) continue;
+        if (isIntersecting && target.hasAttribute('data-place')) fillPlace(target);
+        target.classList.toggle('near', isIntersecting);
+      }
+    }, {root: grid, rootMargin: '100% 0px'});
   }
 
   function fillCards(track, items, style = 'landscape', row = null) {
     // A single parse per shelf. Native lazy loading alone can fetch several
     // screens horizontally, competing with the hero on a 9 Mbit/s connection.
-    const eager = row && row.catalog && row.index < 2;
+    // Three rows of five cover the TV viewport. The observer also handles taller screens.
+    const posters = track.id === 'search-results' && searchPosters;
+    // Lazy loading on webOS sometimes waits until the row has already scrolled into view.
+    const eager = row?.catalog && (row.index < 2 || (television && canWarmImages()));
     track.innerHTML = items.map((item, i) => {
-      const nearby = !row || (i >= row.first - 1 && i <= row.first + row.columns);
-      return cardMarkup(item, style, eager && i < row.columns, nearby);
+      const nearby = posters ? i < 15 : !row || (i >= row.first - 1 && i <= row.first + row.columns);
+      return television && !nearby ? cardPlace(item, style) : cardMarkup(item, style, eager && i >= row.first && i < row.first + row.columns, nearby, row);
     }).join('');
     const cards = track.children;
     items.forEach((item, i) => {
       cards[i].media = item;
       cards[i].column = i;
       cards[i].shelf = row;
+      if (posters) posters.observe(cards[i]);
     });
     track.onclick = e => {
       const card = e.target.closest('button');
@@ -1267,11 +1380,20 @@
     };
   }
 
+  function fillPlace(card) {
+    const {media, dataset: {place}} = card;
+    card.innerHTML = cardMarkup(media, place, true, 'inside', card.shelf);
+    card.classList.toggle('missing', !$('.card-img', card));
+    if (place === 'landscape') card.removeAttribute('aria-label');
+    delete card.dataset.place;
+  }
+
   function loadThumbs(row) {
     const cards = row.track.children;
     const end = Math.min(cards.length, row.first + row.columns + 1);
     for (let i = Math.max(row.first - 1, 0); i < end; i++) {
       const card = cards[i];
+      if (card.dataset.place) fillPlace(card);
       if (!card.dataset.thumb) continue;
       $('.card-surface', card).insertAdjacentHTML('afterbegin', artwork(card.dataset.thumb, 'card-img', '', true));
       delete card.dataset.thumb;
@@ -1341,6 +1463,7 @@
     row.loadingMore = true;
     const r = await api('/api/tv/row/' + encodeURIComponent(row.data.id) + '?page=' + page);
     row.loadingMore = false;
+    if (playbackDone) await playbackDone;
     if (!row.section.isConnected) return;
     if (!r.ok || !Array.isArray(r.data?.items)) return;     // The next move asks again.
     const existing = new Set(row.data.items.map(mediaKey));
@@ -1355,10 +1478,13 @@
     if (fresh.length) {
       const startCol = row.data.items.length;
       row.data.items.push(...fresh);
+      row.max = Math.max(0, row.data.items.length - row.columns);
+      // A late page belongs to the shelf data. An evicted track must be rebuilt from column zero.
+      if (row.catalog && !row.track.childElementCount) return;
       const html = fresh.map((item, idx) => {
         const col = startCol + idx;
         const nearby = col >= row.first - 1 && col <= row.first + row.columns + 2;
-        return cardMarkup(item, row.data.style, false, nearby);
+        return television && !nearby ? cardPlace(item, row.data.style) : cardMarkup(item, row.data.style, false, nearby, row);
       }).join('');
       row.track.insertAdjacentHTML('beforeend', html);
       const cards = row.track.children;
@@ -1370,7 +1496,6 @@
           cards[col].shelf = row;
         }
       });
-      row.max = Math.max(0, row.data.items.length - row.columns);
       if (television) {
         row.section.classList.toggle('at-end', !row.max && !row.data.has_more);
       } else if (row.frame?.isConnected) {
@@ -1425,18 +1550,57 @@
 
   function showWindow(catalog, index) {
     if (catalog.index === index) return;
-    const start = Math.max(0, index - 1);
-    const end = Math.min(catalog.shelves.length, index + 3);
+    // The two shelves on screen now, those around them once the movement is over.
+    const end = Math.min(catalog.shelves.length, index + 2);
+    for (let i = index; i < end; i++) populate(catalog.shelves[i]);
+    // Held keys can outrun the settling timer. Bound the number of live shelves even then.
+    if (catalog.mounted.size > 6) trimWindow(catalog, index);
+    scheduleWindow(catalog, index);
+    if (catalog.index != null && launchRevealed) {
+      const next = index + (index > catalog.index ? 3 : -2);
+      clearTimeout(catalog.lookAhead);
+      catalog.lookAhead = setTimeout(() => {
+        if (catalog.index === index && catalog.track.isConnected && activeScope() === app) warmShelf(catalog.shelves[next]);
+      }, 24);
+    }
+    // Each shell always occupies exactly half the browse viewport.
+    catalog.track.style.transform = 'translate3d(0,' + (-index * 50) + '%,0)';
+    catalog.index = index;
+  }
+
+  function scheduleWindow(catalog, index) {
+    clearTimeout(catalog.settling);
+    catalog.settling = setTimeout(() => settleWindow(catalog, index), 105);
+  }
+
+  function trimWindow(catalog, index) {
+    const start = Math.max(0, index - 2);
+    const end = Math.min(catalog.shelves.length, index + 4);
     for (const row of catalog.mounted) {
       if (row.index < start || row.index >= end) {
         releaseImages(row.track);
         catalog.mounted.delete(row);
       }
     }
-    for (let i = start; i < end; i++) populate(catalog.shelves[i]);
-    // Each shell always occupies exactly half the browse viewport.
-    catalog.track.style.transform = 'translate3d(0,' + (-index * 50) + '%,0)';
-    catalog.index = index;
+  }
+
+  // One shelf at a time, each in a pause of its own.
+  function settleWindow(catalog, index) {
+    if (!catalog.track.isConnected || catalog.index !== index) return;
+    if (playbackDone) {
+      playbackDone.then(() => {
+        if (catalog.track.isConnected && catalog.index === index) scheduleWindow(catalog, index);
+      });
+      return;
+    }
+    trimWindow(catalog, index);
+    const around = [index + 2, index - 1, index + 3, index - 2].map(i => catalog.shelves[i]);
+    for (const row of around) {
+      if (!row || catalog.mounted.has(row) || row.track.childElementCount) continue;
+      populate(row);
+      catalog.settling = setTimeout(() => settleWindow(catalog, index), 70);
+      return;
+    }
   }
 
   function alignShelf(el, scroll) {
@@ -1522,6 +1686,18 @@
     return catalog;
   }
 
+  // The first four shelves cover the screen and the next two moves. Give the remote
+  // a turn between batches of the remaining shelf headers, even on a cache hit.
+  async function extendBrowse(catalog, rows) {
+    if (!television) return appendBrowseRows(catalog, rows);
+    for (let i = 0; i < rows.length; i += 4) {
+      await breath();
+      if (playbackDone) await playbackDone;
+      if (!catalog.track.isConnected) return;
+      appendBrowseRows(catalog, rows.slice(i, i + 4));
+    }
+  }
+
   function appendBrowseRows(catalog, rows) {
     if (!catalog || !catalog.track.isConnected) return;
     const existingIds = new Set(catalog.shelves.map(s => s.data.id));
@@ -1534,8 +1710,9 @@
     }
     if (television) {
       const curIdx = catalog.index || 0;
-      const end = Math.min(catalog.shelves.length, curIdx + 3);
+      const end = Math.min(catalog.shelves.length, curIdx + 2);
       for (let i = startIndex; i < end; i++) populate(catalog.shelves[i]);
+      if (startIndex < curIdx + 4) scheduleWindow(catalog, curIdx);
     }
     invalidatePanels();
   }
@@ -1581,12 +1758,16 @@
     }
   }
 
-  function paintScene(layer, item) {
+  function backdropURL(item, large = true) {
     const source = item.backdrop_hd || item.backdrop || item.poster;
-    const fullSize = (layer.id === 'hero-bg' || layer.id === 'detail-backdrop') &&
-      source?.startsWith('https://image.tmdb.org/t/p/original/');
-    const original = fullSize && !television;
-    const src = original ? source : tmdbSize((fullSize && item.backdrop) || source, 'w1280');
+    const fullSize = large && source?.startsWith('https://image.tmdb.org/t/p/original/');
+    if (fullSize && !television) return source;
+    return tmdbSize((fullSize && item.backdrop) || source, 'w1280');
+  }
+
+  function paintScene(layer, item) {
+    const src = backdropURL(item, layer.id === 'hero-bg' || layer.id === 'detail-backdrop');
+    const original = src?.startsWith('https://image.tmdb.org/t/p/original/');
     if (layer.dataset.src === src) return;
     if (!src) return clearScene(layer);
     if (layer.pending) layer.pending.removeAttribute('src');
@@ -1600,7 +1781,9 @@
       });
       return;
     }
-    const img = layer.pending = new Image();
+    // Promote a request still in flight instead of starting the same download again.
+    if (warm) backdrops.delete(src);
+    const img = layer.pending = warm && !warm.complete ? warm : new Image();
     img.alt = '';
     img.decoding = 'async';
     img.fetchPriority = 'high';
@@ -1620,7 +1803,7 @@
       }
       clearScene(layer);
     };
-    img.src = src;
+    if (img !== warm) img.src = src;
   }
 
   function logoSource(item) {
@@ -1730,6 +1913,7 @@
     clearTimeout(state.hoverTimer);
     clearTimeout(state.previewTimer);
     clearTimeout(state.neighborTimer);
+    clearTimeout(state.backdropTimer);
     clearTimeout(state.titleTimer);
     if (state.previewCtrl) state.previewCtrl.abort();
     state.previewCtrl = null;
@@ -1737,18 +1921,29 @@
 
   function previewSelection(card) {
     cancelPreview();
+    // A vertical repeat passes many different backdrops. Keep the last one until the viewer settles.
+    const across = television && state.heroCard?.shelf && state.heroCard.shelf !== card.shelf;
     state.heroCard = card;
     if (spotlight && !featured(card.media)) { yielding = true; pauseSpotlight(); }
     const current = () => state.focusedEl === card && card.isConnected && !player.active && activeScope() === app;
     const item = card.media;
+    const now = Date.now();
+    if (across && (!state.lastShelfAt || now - state.lastShelfAt > 360)) {
+      // Start a missing backdrop early on a single move, never for every row of a rapid scroll.
+      state.backdropTimer = setTimeout(() => {
+        if (current() && canWarmImages() && (item.backdrop_hd || item.backdrop)) warmImage(backdrops, backdropURL(item), 5);
+      }, 155);
+    }
+    if (across) state.lastShelfAt = now;
     state.previewTimer = setTimeout(async () => {
       if (!current()) return;
       renderHero(item);
+      if (television) preloadNeighbors(card);
       state.titleTimer = setTimeout(() => { if (current()) warmTitles(card); }, 140);
       // Neighbours are a lower priority than the selected title on slow Wi-Fi.
       state.neighborTimer = setTimeout(() => {
         if (!current()) return;
-        preloadNeighbors(card);
+        if (!television) preloadNeighbors(card);
         // OK then opens a complete page at once.
         const detail = `/api/tv/detail/${item.media_type}/${item.id}`;
         if (!cached(detail)) readCatalog(detail).catch(() => {});
@@ -1770,7 +1965,7 @@
       renderTitle($('#hero-logo-wrap'), heroArt(item));
       $('#hero-meta').innerHTML = metadata(item, false);
       $('#hero-overview').textContent = typo(item.overview);
-    }, 125);
+    }, across ? 360 : television ? 170 : 125);     // On a television once the shelf has stopped: both together cost pictures.
   }
 
   function watchButton(item, primary = false) {
@@ -2278,6 +2473,7 @@
     },
     suspend() {
       playbackSuspended = true;
+      if (!playbackDone) playbackDone = new Promise(resolve => { resumePage = resolve; });
       disposeSpotlight();
       cancelPreview();
       finishLaunchReveal();
@@ -2381,6 +2577,8 @@
         restoreFocusTarget = $('.episode-row.current-episode') || $$('.episode-row').find(r => r.episode?.episode_number === session.body.episode);
       }
       playbackSuspended = false;
+      resumePage?.();
+      playbackDone = resumePage = null;
       const focusTarget = visible(restoreFocusTarget) ? restoreFocusTarget
         : visible(session.origin) ? session.origin
         : $$('#detail-actions .focusable', activeScope()).find(visible) || activeScope().querySelector('.focusable');
@@ -2552,6 +2750,7 @@
       setFocus(primary, false);
       r = await readCatalog(path);
     }
+    if (playbackDone) await playbackDone;
     if (seq !== state.detailSeq) return;
     $('#detail-overlay').classList.remove('pending');
     if (!r.ok || !r.data?.item) {
@@ -2586,13 +2785,31 @@
     renderDetailButtons(item);
     applyDetailSpotlight(r.data, item);
     if (trailerKeys(item).length) trailerTimer = setTimeout(() => prepareTrailer(item), 800);
+    // The first OK must see the final play action and the selected season.
+    const whole = !television || restore.related >= 0;
+    const interrupted = async () => {
+      await breath();
+      if (playbackDone) await playbackDone;
+      return seq !== state.detailSeq;
+    };
     if (state.selectedSeason) renderSeasonsUI(item);
     loadSelection(item);
     if (arriving(item.status)) pollDownloads();
+    if (!whole) {
+      setFocus($$('#detail-actions .focusable').find(visible) || $('#detail-back'));
+      if (await interrupted()) return;
+    }
     const hasCast = !!(item.cast && item.cast.length);
     const hasSimilar = !!(item.similar && item.similar.length);
     const lowerGrid = $('#detail-lower-grid');
     if (lowerGrid) lowerGrid.classList.toggle('has-both', hasCast && hasSimilar);
+    if (hasSimilar) {
+      $('#detail-similar-section').classList.remove('hidden');
+      const grid = $('#detail-similar');
+      fillCards(grid, item.similar);
+      invalidatePanels();
+    }
+    if (hasSimilar && !whole && hasCast && await interrupted()) return;
     if (hasCast) {
       $('#detail-cast-section').classList.remove('hidden');
       const cast = $('#detail-cast');
@@ -2602,15 +2819,11 @@
           <span class="cast-meta"><span class="cast-name">${esc(c.name)}</span><span class="cast-char">${esc(c.character)}</span></span>`, () => searchActor(c.name)));
       }
     }
-    if (hasSimilar) {
-      $('#detail-similar-section').classList.remove('hidden');
-      const grid = $('#detail-similar');
-      fillCards(grid, item.similar);
-    }
     if (restore.related >= 0) {
       $('#detail-scroll').scrollTop = restore.top;
       setFocus($$('#detail-similar .focusable')[restore.related] || $('#detail-back'));
-    } else setFocus($$('#detail-actions .focusable').find(visible) || $('#detail-back'));
+    } else if (whole) setFocus($$('#detail-actions .focusable').find(visible) || $('#detail-back'));
+    else invalidatePanels();
   }
 
   function renderDetailContent(item) {
@@ -2999,7 +3212,13 @@
     }
   }
 
+  function stopEpisodeScroll() {
+    stopScroll($('#season-tabs'));
+    stopScroll($('#episodes-list'));
+  }
+
   function closeEpisodesOverlay() {
+    stopEpisodeScroll();
     clearTimeout(state.seasonSwitchTimer);
     state.pendingEpisodeFocus = false;
     const ov = $('#episodes-overlay');
@@ -3015,6 +3234,7 @@
 
   function renderSeasonsUI(item) {
     const tabs = $('#season-tabs');
+    stopScroll(tabs);
     tabs.innerHTML = '';
     for (const s of item.seasons) {
       const count = s.episode_count ? `<span class="season-count">${Number(s.episode_count)} ep.</span>` : '';
@@ -3072,9 +3292,31 @@
     summaryEl.textContent = watched ? `${watched} of ${episodes.length} watched` : total;
   }
 
+  let episodeRender = 0;
+  async function addLater(episodes, add, current, start, end) {
+    // Browsing season tabs often replaces the selection before any lower row can be seen.
+    if (state.focusedEl?.dataset?.season && activeScope().id === 'episodes-overlay') {
+      await new Promise(resolve => setTimeout(resolve, 360));
+    }
+    while (start || end < episodes.length) {
+      await breath();
+      if (playbackDone) await playbackDone;
+      if (!current()) return;
+      // Work outwards from the selected episode in both directions.
+      for (let i = 0; i < 5 && (start || end < episodes.length); i++) {
+        if (start && (i % 2 || end === episodes.length)) add(--start);
+        else add(end++);
+      }
+      invalidatePanels();
+    }
+  }
+
   async function loadEpisodes(item, season, seq) {
+    const render = ++episodeRender;
+    const current = () => state.seasonSeq === seq && episodeRender === render;
     invalidatePanels();
     const list = $('#episodes-list');
+    stopScroll(list);
     const path = `/api/tv/season/${item.id}/${season}`;
     const hit = cached(path);
     if (!hit) {
@@ -3082,10 +3324,13 @@
       list.scrollTop = 0;
     }
     const r = hit || await readCatalog(path);
-    if (state.seasonSeq !== seq) return;
+    if (playbackDone) await playbackDone;
+    if (!current()) return;
     state.seasonData = r.ok ? { ...r.data.season, itemId: item.id, episodes: (r.data.season.episodes || []).map(ep => ({...ep})) }
       : { episodes: [], is_season_unreleased: true };
     const episodes = state.seasonData.episodes;
+    // A short season fits in the TV's layer budget. A long anime keeps the same list with offscreen rows skipped.
+    list.classList.toggle('short-season', television && episodes.length <= 32);
     if (episodes.some(ep => arriving(ep.status))) pollDownloads();
     updateSeasonSummary(episodes);
     if (state.focusedEl?.id === 'detail-play') holdFocused(state.focusedEl);     // Now it is known whether that episode is here.
@@ -3094,7 +3339,15 @@
     if (!episodes.length) list.textContent = r.ok ? 'No episodes in this season.' : 'Could not load episodes.';
     const fallbackBg = tmdbSize(item.backdrop_hd || item.backdrop || '', 'w500');
     let currentEl = null;
-    for (const ep of episodes) {
+    // Leave cheap, equal-height spaces above a late resume point. Replacing them leaves
+    // the scroll position untouched, even when the user has started moving again.
+    const selected = season === item.season_number ? episodes.findIndex(ep => ep.is_aired &&
+      ep.episode_number === item.episode_number && (!ep.played || (inProgress(item) && !ep.available))) : -1;
+    const start = television ? Math.max(0, selected - 3) : 0;
+    const end = television ? Math.min(episodes.length, Math.max(0, selected) + 7) : episodes.length;
+    if (start) list.innerHTML = '<div class="episode-slot" aria-hidden="true"></div>'.repeat(start);
+    const add = index => {
+      const ep = episodes[index];
       if (season === item.season_number && ep.episode_number === item.episode_number && inProgress(item) && !ep.available) {
         // A file may be missing even though we still have a resume position.
         Object.assign(ep, {resume_ticks: item.resume_ticks, played_pct: item.played_pct, played: false});
@@ -3132,8 +3385,11 @@
       row.episode = ep;
       updateEpisodeState(row);
       if (row.classList.contains('current-episode')) currentEl = row;
-      list.appendChild(row);
-    }
+      if (index < start) list.children[index].replaceWith(row);
+      else list.appendChild(row);
+    };
+    for (let i = start; i < end; i++) add(i);
+    if (start || end < episodes.length) addLater(episodes, add, current, start, end);
     scrollEpisodeIntoView(list, currentEl);
     invalidatePanels();
     const wantEpFocus = state.pendingEpisodeFocus;
@@ -3144,6 +3400,8 @@
   }
 
   function closeDetail() {
+    stopEpisodeScroll();
+    stopScroll($('#detail-scroll'));
     player.release();
     clearTimeout(trailerTimer);
     clearTimeout(state.seasonSwitchTimer);
@@ -3618,8 +3876,8 @@
     }
     if (bar) {
       stopScroll(bar);
-      bar.replaceChildren();
       bar.scrollLeft = 0;
+      bar.replaceChildren();
       for (const sug of sugs) {
         const btn = button(
           'filter-chip suggest-chip',
@@ -3639,6 +3897,8 @@
     const box = $('#search-recent');
     const field = $('#search-input');
     if (!wrap || !box) return;
+    // Once hidden, the recent list and the keyboard geometry stay the same as more letters arrive.
+    if (field?.value.trim() && wrap.classList.contains('hidden')) return;
     const recent = field && field.value.trim() ? [] : readRecentSearches();
     wrap.classList.toggle('hidden', !recent.length);
     box.innerHTML = '';
@@ -3708,15 +3968,35 @@
     renderRecentSearches();
   }
 
+  // The network can work while the viewer moves between letters. Painting a page of
+  // posters on the LG can stall the next key, so wait for a pause or an explicit Right.
+  let keyboardIdle, releaseKeyboard, keyboardTimer;
+  function pauseSearchPaint(delay = 340) {
+    if (!keyboardIdle) keyboardIdle = new Promise(resolve => { releaseKeyboard = resolve; });
+    clearTimeout(keyboardTimer);
+    keyboardTimer = setTimeout(resumeSearchPaint, delay);
+  }
+
+  function resumeSearchPaint() {
+    clearTimeout(keyboardTimer);
+    releaseKeyboard?.();
+    keyboardIdle = releaseKeyboard = null;
+  }
+
   function scheduleSearch(q) {
     if (state.searchCtrl) state.searchCtrl.abort();
     clearTimeout(state.searchTimer);
     ++state.searchSeq;
-    state.searchTimer = setTimeout(() => runSearch(q), television ? 230 : 180);
+    state.enterSearchFrom = null;
+    state.searchHasMore = false;
+    if (television) pauseSearchPaint();
+    state.searchTimer = setTimeout(() => runSearch(q), 180);
   }
 
   async function runSearch(query, focusResults = false, genre = null) {
     clearTimeout(state.searchTimer);
+    state.searchTimer = null;
+    state.searchHasMore = false;
     if (state.searchCtrl) state.searchCtrl.abort();
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     state.searchCtrl = ctrl;
@@ -3744,22 +4024,32 @@
     if (r.aborted || seq !== state.searchSeq || state.tab !== 'search') return;
     if (!hit && r.ok) rememberCatalog(path, r);
     state.searchCtrl = null;
+    if (!focusResults && keyboardIdle && state.focusedEl?.closest('#tv-keyboard, #search-input')) {
+      await keyboardIdle;
+      if (seq !== state.searchSeq || state.tab !== 'search') return;
+    }
+    if (playbackDone) {
+      await playbackDone;
+      if (seq !== state.searchSeq || state.tab !== 'search') return;
+    }
+    const enter = state.enterSearchFrom && state.enterSearchFrom === state.focusedEl;
+    state.enterSearchFrom = null;
     const items = (r.ok && Array.isArray(r.data.results) ? r.data.results : []).filter(i => type === 'all' || i.media_type === type);
     const suggestions = r.ok && Array.isArray(r.data.suggestions) ? r.data.suggestions : [];
+    stopScroll(grid);
+    grid.scrollTop = 0;
     renderSearchAutocomplete(q, suggestions, items);
     invalidatePanels();
     if (q && items.length) saveRecentSearch(q);
     const selected = grid.contains(state.focusedEl) && state.focusedEl.media;
     const origin = state.detailOrigin;
-    grid.innerHTML = '';
-    stopScroll(grid);
-    grid.scrollTop = 0;
     state.searchQuery = q;
     state.searchActiveGenre = activeGenre;
     state.searchNextPage = r.ok ? (r.data.next_page || 2) : 2;
     state.searchHasMore = Boolean(r.ok && r.data.has_more);
     state.searchLoadingMore = false;
     state.searchSeenKeys = new Set(items.map(mediaKey));
+    watchSearchPosters(grid);
     fillCards(grid, items, 'poster');
     if (items.some(item => arriving(item.status))) pollDownloads();
     if (!items.length) {
@@ -3770,9 +4060,11 @@
     $('#search-status').textContent = label + (items.length ? '' : ', no results');
     head.removeAttribute('aria-busy');
     grid.removeAttribute('aria-busy');
-    fillSearch(seq);
+    if (state.searchHasMore) fillSearch(seq);
     if (activeScope().id === 'detail-overlay' && origin && origin.media) {
       state.detailOrigin = $$('.card', grid).find(c => mediaKey(c.media) === mediaKey(origin.media)) || searchDefaultFocus();
+    } else if (enter) {
+      setFocus($('.card', grid) || $('#search-suggest-bar .focusable') || state.focusedEl);
     } else if (selected || (state.focusedEl && !visible(state.focusedEl)) || (focusResults && state.focusedEl === $('#search-input'))) {
       const same = selected && $$('.card', grid).find(c => mediaKey(c.media) === mediaKey(selected));
       setFocus(same || $('.card', grid) || searchDefaultFocus());
@@ -3781,6 +4073,8 @@
 
   // A tall window can show the whole first page: without anything to scroll, nothing would ask for the next.
   async function fillSearch(seq) {
+    // Wait for the grid's layout before reading its height, even under slow rasterization.
+    if (television) await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
     const grid = $('#search-results');
     // The results scroll beside the keyboard, the whole page scrolls on a phone.
     const full = () => [grid, $('.search-layout')].some(el => el.scrollHeight > el.clientHeight + 420);
@@ -3800,7 +4094,8 @@
       state.searchHasMore = false;
       return;
     }
-    if (nearIndex != null && nearIndex < total - 10) return;
+    // A held Down can move through several rows during one page request.
+    if (nearIndex != null && nearIndex < total - (television ? 20 : 10)) return;
     const seq = state.searchSeq;
     const page = state.searchNextPage || 2;
     const type = state.searchType;
@@ -3808,6 +4103,7 @@
     if (state.searchActiveGenre) qs.set('genre', String(state.searchActiveGenre.id));
     state.searchLoadingMore = true;
     const r = await api('/api/tv/search?' + qs, { retry: false });
+    if (playbackDone) await playbackDone;
     if (seq !== state.searchSeq || state.tab !== 'search') return;
     state.searchLoadingMore = false;
     if (!r.ok || !Array.isArray(r.data?.results)) return;     // The next move asks again.
@@ -3823,7 +4119,7 @@
     state.searchHasMore = Boolean(r.data.has_more) && (total + fresh.length) < 200;
     if (fresh.length) {
       const startCol = grid.children.length;
-      const html = fresh.map(item => cardMarkup(item, 'poster', false, true)).join('');
+      const html = fresh.map(item => searchPosters ? cardPlace(item, 'poster') : cardMarkup(item, 'poster', false, true)).join('');
       grid.insertAdjacentHTML('beforeend', html);
       const cards = grid.children;
       fresh.forEach((item, idx) => {
@@ -3832,6 +4128,7 @@
           cards[col].media = item;
           cards[col].column = col;
           cards[col].shelf = null;
+          searchPosters?.observe(cards[col]);
         }
       });
       invalidatePanels();
@@ -3894,6 +4191,7 @@
       state.lastContent = same || matches[0] || cards[Math.min(origin.column, cards.length - 1)] || null;
       if (state.focusedEl === origin) setFocus(firstContent() || navCurrent(), false);
     }
+    stopScroll(stage);
     stage.scrollTop = top;
   }
 
@@ -4454,7 +4752,10 @@
     if (!hit && r.data.active_downloads) {
       state.activeDownloads = r.data.active_downloads;
     }
-    const catalog = renderRows(container, state.rows);
+    const rows = state.rows.filter(row => row.items?.length);
+    const split = television && !progressive && rows.length > 8;
+    const catalog = renderRows(container, split ? rows.slice(0, 4) : rows);
+    if (split && catalog) extendBrowse(catalog, rows.slice(4));
     if (state.activeDownloads.length || state.rows.some(row => row.items?.some(item => arriving(item.status)))) pollDownloads();
     const first = $('.row-track > .focusable', container);
     const heroItem = first ? first.media : (r.data.hero || [])[0];
@@ -4483,7 +4784,7 @@
           if (!fresh.length) return;
           state.rows = state.rows.concat(fresh);
           if (catalog && catalog.track.isConnected) {
-            appendBrowseRows(catalog, fresh);
+            extendBrowse(catalog, fresh);
           } else if (!catalog && !$('.catalog-track', container)) {
             renderRows(container, state.rows);
             const firstCard = $('.row-track > .focusable', container);
@@ -4510,6 +4811,9 @@
     ++state.page;
     ++state.searchSeq;
     clearTimeout(state.searchTimer);
+    state.searchTimer = null;
+    state.enterSearchFrom = null;
+    resumeSearchPaint();
     cancelPreview();
     if (state.searchCtrl) state.searchCtrl.abort();
     state.searchCtrl = null;
@@ -4541,8 +4845,11 @@
     }
     if (tab !== 'search') {
       state.searchOrigin = null;
+      stopScroll($('.search-left'));
+      stopScroll($('#search-results'));
       $('#search-results-head').removeAttribute('aria-busy');
       $('#search-results').removeAttribute('aria-busy');
+      searchPosters?.disconnect();
       releaseImages($('#search-results'));
       clearSearchAutocomplete();
     }
@@ -4557,8 +4864,9 @@
     if (isBrowse()) loadBrowseTab(tab, state.page);
     else if (tab === 'search') {
       renderRecentSearches();
-      runSearch($('#search-input').value);
       setFocus(searchDefaultFocus(), false);
+      if (!kbHidden()) pauseSearchPaint(165);   // Let the keyboard appear before decoding the first posters.
+      runSearch($('#search-input').value);
     } else if (tab === 'mylist') loadMyListView(state.page);
     else {
       loadSettingsView();

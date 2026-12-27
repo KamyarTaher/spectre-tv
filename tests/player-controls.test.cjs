@@ -126,6 +126,26 @@ test('a filler episode offers the next one of the story, on OK for half a minute
   assert.equal(f.requests.at(-1).body.episode, 4);
 });
 
+test('system seeks do not spend the offer, and a new scene has its own thirty seconds', async () => {
+  const f = await playerFixture(NEXT_STORY);
+  f.at(0);
+  f.video.dispatch('seeking');
+  f.video.currentTime = 132;
+  f.video.dispatch('seeked');
+  f.at(161);
+  assert(!f.element('p-skip').hidden);
+  f.at(162);
+  assert(f.element('p-skip').hidden);
+  const g = await playerFixture({filler: 'half', segments: {fillers: [{start: 4, end: 100}, {start: 120, end: 200}]}});
+  g.at(10);
+  g.at(121);
+  assert(!g.element('p-skip').hidden);
+  g.at(150);
+  assert(!g.element('p-skip').hidden);
+  g.at(151);
+  assert(g.element('p-skip').hidden);
+});
+
 test('a filler episode resumed in the middle leaves OK alone', async () => {
   const f = await playerFixture(NEXT_STORY);
   f.at(700);

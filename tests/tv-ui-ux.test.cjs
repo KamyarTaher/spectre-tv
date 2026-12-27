@@ -6,9 +6,11 @@ const {join} = require('node:path');
 const {test} = require('node:test');
 const vm = require('node:vm');
 
+// The pause of a television between two parts of a page. It passes by itself here.
+const BREATH = 40;
 const tv = name => readFileSync(join(__dirname, '../web/tv', name), 'utf8');
 const tvSource = tv('tv.js').replace("document.addEventListener('DOMContentLoaded', boot);",
-  'globalThis.ui = {state, switchTab, finishLaunchReveal, reconcileSpotlight, recheckSpotlight, applySpotlight, shutdownSpotlight, openTrailer, closeTrailer, bindTrailer, openDetail, setFocus, visible, nextTarget, settingsTarget, loadMyListView, handleBack, loadSelection, watch, pollDownloads, cardMarkup, showWindow, loadBrowseTab, renderBrowseError, paintScene, renderHero, renderDetailContent, renderDetailButtons, updatePrimary, previewSelection, loadSettingsView, initSettingsHandlers, openEpisodesOverlay, closeEpisodesOverlay, browseTarget, scheduleContinueRefresh, kbHidden, updateDeviceMode, player, bindHistory, closeDetail, runSearch, initSearchUI, highlightSuggest, clearSearchAutocomplete, bindKeys() { launchRevealed = true; bindGlobalKeys(); bindSpotlightEvents(); }};');
+  'globalThis.ui = {state, switchTab, finishLaunchReveal, reconcileSpotlight, recheckSpotlight, applySpotlight, shutdownSpotlight, openTrailer, closeTrailer, bindTrailer, openDetail, setFocus, visible, nextTarget, settingsTarget, loadMyListView, handleBack, loadSelection, watch, pollDownloads, cardMarkup, showWindow, cardPlace, warmShelf, preloadNeighbors, clearBackdrops, shelfThumbs, backdrops, loadEpisodes, maybeExtendShelf, reducedMotion, scrollToPoint, stopScroll, loadBrowseTab, renderBrowseError, paintScene, renderHero, renderDetailContent, renderDetailButtons, updatePrimary, previewSelection, loadSettingsView, initSettingsHandlers, openEpisodesOverlay, closeEpisodesOverlay, browseTarget, scheduleContinueRefresh, kbHidden, updateDeviceMode, player, bindHistory, closeDetail, runSearch, initSearchUI, highlightSuggest, clearSearchAutocomplete, bindKeys() { launchRevealed = true; bindGlobalKeys(); bindSpotlightEvents(); }};');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture({local = [], pending = []} = {}) {
@@ -35,6 +37,16 @@ function fixture({local = [], pending = []} = {}) {
       querySelector(selector) { return selector === '.active' ? null : document.querySelector(selector); },
       querySelectorAll: () => [],
       appendChild(child) { children.push(child); },
+      get innerHTML() { return el.html || ''; },
+      set innerHTML(value) {
+        el.html = value;
+        if (id !== 'episodes-list') return;
+        children.length = 0;
+        for (const _ of value.matchAll(/class="episode-slot"/g)) {
+          const i = children.length;
+          children.push({replaceWith(row) { children[i] = row; }});
+        }
+      },
       replaceChildren() { children.length = 0; },
       addEventListener(k, handler) { if (k === 'click') el.click = handler; },
       setAttribute() {}, hasAttribute() { return false; }, removeAttribute() {}, remove() {},
@@ -59,7 +71,7 @@ function fixture({local = [], pending = []} = {}) {
       createSpectrePlayer: () => ({open(item, opts) { plays.push(opts); }, hold() {}, release() {}}),
     },
     navigator: {userAgent: 'Web0S Chrome', sendBeacon: () => false}, // exercise the keepalive fallback
-    setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
+    setTimeout(fn, delay) { if (delay === BREATH) Promise.resolve().then(fn); else timers.set(fn, delay); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
     async fetch(path, options) {
       const response = data => ({ok: true, status: 200, json: async () => data});
@@ -117,8 +129,81 @@ test('card playback progress stays fractional beside an arriving title badge, ra
   for (let rank = 1; rank <= 10; rank++) {
     const html = ui.cardMarkup({...item, rank}, 'top10');
     assert.ok(html.includes('aria-label="No. ' + rank + ' · A &amp; B"'));
+    assert.ok(ui.cardPlace({...item, rank}, 'top10').includes('aria-label="No. ' + rank + ' · A &amp; B"'));
     assert.doesNotMatch(html, /card-progress/);
   }
+});
+
+test('the TV primes just the next visible thumbnails and limits the image cache', () => {
+  const s = richSandbox({webos: true});
+  const {warmShelf, shelfThumbs, clearBackdrops} = s.ui;
+  const images = Array.from({length: 60}, (_, i) => ({backdrop: 'https://image.tmdb.org/t/p/w780/' + i + '.jpg'}));
+  const row = {catalog: {}, data: {items: images, style: 'landscape'}, first: 6, columns: 5, track: {childElementCount: 0}};
+  s.navigator.connection = {saveData: true};
+  warmShelf(row);
+  assert.equal(shelfThumbs.size, 0);
+  s.navigator.connection.saveData = false;
+  s.document.hidden = true;
+  warmShelf(row);
+  assert.equal(shelfThumbs.size, 0);
+  s.document.hidden = false;
+  warmShelf(row);
+  assert.deepEqual([...shelfThumbs.keys()].map(url => url.split('/').at(-1)), ['6.jpg','7.jpg','8.jpg','9.jpg','10.jpg']);
+  const first = [...shelfThumbs.values()][0];
+  assert.equal(first.fetchPriority, 'low');
+  assert.match(first.src, /w342/);
+  warmShelf(row);
+  assert.equal([...shelfThumbs.values()][0], first);
+  for (row.first = 11; row.first < 55; row.first += 5) warmShelf(row);
+  assert.equal(shelfThumbs.size, 24);
+  assert.equal(first.src, '', 'evicted requests are released');
+  clearBackdrops();
+  assert.equal(shelfThumbs.size, 0);
+});
+
+test('backdrops follow the remote vertically as well as horizontally and reuse an unfinished load', async () => {
+  const s = richSandbox({webos: true});
+  const catalog = {shelves: []};
+  for (let j = 0; j < 4; j++) {
+    const track = s.document.createElement('div');
+    track.classList.add('row-track');
+    const row = {track, data: {items: track.children}, catalog, index: j, first: 0, columns: 4, stride: 220};
+    catalog.shelves.push(row);
+    for (let i = 0; i < 4; i++) {
+      const c = track.appendChild(s.document.createElement('button'));
+      Object.assign(c, {column: i, shelf: row, media: {backdrop: 'https://image.tmdb.org/t/p/w780/' + j + '-' + i + '.jpg'}});
+    }
+  }
+  const {preloadNeighbors, backdrops, paintScene, clearBackdrops} = s.ui;
+  preloadNeighbors(catalog.shelves[1].track.children[2]);
+  assert.deepEqual([...backdrops.keys()].map(url => url.split('/').at(-1)).sort(), ['0-2.jpg','1-1.jpg','1-3.jpg','2-2.jpg']);
+  const next = catalog.shelves[2].track.children[2];
+  const hit = backdrops.get('https://image.tmdb.org/t/p/w1280/2-2.jpg');
+  const layer = s.document.querySelector('#hero-bg');
+  const original = layer.appendChild(s.document.createElement('img'));
+  paintScene(layer, next.media);
+  assert.equal(layer.pending, hit);
+  assert.equal(hit.fetchPriority, 'high');
+  assert.equal(layer.lastElementChild, original);
+  await hit.onload();
+  assert.equal(layer.lastElementChild, hit);
+  preloadNeighbors(next);
+  assert.equal(backdrops.size, 5);
+  clearBackdrops();
+  assert.equal(backdrops.size, 0);
+});
+
+test('TV artwork follows shelf dimensions and keeps the larger images on results and desktop', () => {
+  const item = {media_type: 'movie', id: 10, title: 'Test', poster: 'https://image.tmdb.org/t/p/w342/a.jpg',
+    backdrop: 'https://image.tmdb.org/t/p/w780/b.jpg'};
+  const row = {catalog: {}};
+  const {ui, window} = richSandbox({webos: true});
+  assert.match(ui.cardMarkup(item, 'poster', true, true, row), /w185\/a.jpg/);
+  assert.match(ui.cardMarkup(item, 'landscape', true, true, row), /w342\/b.jpg/);
+  assert.match(ui.cardMarkup(item, 'poster', false, true), /w342\/a.jpg/);
+  window.innerWidth = 3840;
+  assert.match(ui.cardMarkup(item, 'poster', true, true, row), /w342\/a.jpg/);
+  assert.match(richSandbox({}).ui.cardMarkup(item, 'poster', true, true, row), /w342\/a.jpg/);
 });
 
 test('no fade keeps its hold on a picture once it is over', () => {
@@ -129,9 +214,9 @@ test('no fade keeps its hold on a picture once it is over', () => {
   }
 });
 
-test('the browse window mounts at most four shelves and preserves horizontal positions in both directions', () => {
-  const {ui, detail} = fixture();
-  const catalog = {track: {style: {}}, mounted: new Set()};
+test('the browse window mounts what is on screen at once, its neighbours one by one, and keeps horizontal positions', () => {
+  const {ui, detail, timers} = fixture();
+  const catalog = {track: {style: {}, isConnected: true}, mounted: new Set()};
   catalog.shelves = Array.from({length: 12}, (_, index) => ({
     index, catalog, first: index % 2, columns: 1, data: {items: [detail, detail]},
     track: {
@@ -141,13 +226,42 @@ test('the browse window mounts at most four shelves and preserves horizontal pos
       replaceChildren() { this.children = []; },
     },
   }));
+  const mounted = () => catalog.shelves.filter(s => s.track.childElementCount).map(s => s.index);
   for (const index of [0, 1, 2, 3, 4, 8, 11, 10, 2, 0]) {
     ui.showWindow(catalog, index);
-    const expected = catalog.shelves.filter(s => s.index >= index - 1 && s.index <= index + 2);
-    assert.deepEqual(catalog.shelves.filter(s => s.track.childElementCount), expected);
+    for (const i of [index, index + 1]) if (i < 12) assert(mounted().includes(i), 'both shelves on screen are there at once');
+    for (let steps = 0; timers.has(catalog.settling); steps++) {
+      assert(steps < 8, 'the window comes to rest');
+      const before = mounted().length, step = catalog.settling;
+      timers.delete(step);
+      step();
+      assert(mounted().length <= before + 1, 'one shelf at a time');
+    }
+    const expected = catalog.shelves.filter(s => s.index >= index - 2 && s.index <= index + 3);
+    assert.deepEqual(mounted(), expected.map(s => s.index));
     assert.equal(catalog.mounted.size, expected.length);
     for (const shelf of expected) assert.equal(shelf.first, shelf.index % 2);
   }
+  for (let i = 0; i < 12; i++) {
+    ui.showWindow(catalog, i);
+    assert.ok(catalog.mounted.size <= 6, 'a held key never mounts the entire catalogue');
+  }
+  ui.showWindow(catalog, 6);
+  const before = mounted();
+  catalog.track.isConnected = false;
+  catalog.settling();
+  assert.deepEqual(mounted(), before, 'no background work from Home while typing in Search');
+});
+
+test('a television draws only the cards near the screen, and a distant one when it comes near', () => {
+  const {ui, detail} = fixture();
+  const far = ui.cardPlace({...detail, title: 'A & B'}, 'landscape');
+  assert.match(far, /data-place="landscape" aria-label="A &amp; B"><\/button>$/);
+  assert.match(far, /class="card card-landscape focusable" data-id="77" data-type="tv"/);
+  assert.match(ui.cardPlace({...detail, rank: 10}, 'top10'), /class="card-top10-wrap ten focusable"/);
+  const inside = ui.cardMarkup(detail, 'landscape', true, 'inside');
+  assert.match(inside, /^<span\s+class="card-surface/);
+  assert(ui.cardMarkup(detail, 'landscape', true, true).includes(inside), 'the same card as one drawn at once');
 });
 
 test('My Spectre keeps its own shelves and Settings contains its configuration cards', () => {
@@ -415,7 +529,7 @@ test('mobile @media (max-width: 800px) hides .kb-grid while keeping native searc
   }
 });
 
-function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = () => 0, realPlayer = false, abort = false, clock, agent = 'Chrome/140', android} = {}) {
+function richSandbox({onFetch, manualFrames = false, webos = false, touch = false, loadRuntime, now = () => 0, realPlayer = false, abort = false, clock, agent = 'Chrome/140', android} = {}) {
   const nodes = new Map(), timers = new Map(), requests = [], plays = [], holds = [];
   const events = {}, observers = [];
   function listen(name, fn, options) {
@@ -438,6 +552,13 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
       set innerHTML(val) {
         html = String(val || '');
         if (!html) { children.length = 0; return; }
+        if (html.includes('class="episode-slot"')) {
+          children.length = 0;
+          for (const _ of html.matchAll(/class="episode-slot"/g)) {
+            const i = children.length;
+            children.push({replaceWith(row) { children[i] = row; }});
+          }
+        }
         const btns = Array.from(html.matchAll(/<button\b/g));
         if (btns.length) {
           children.length = 0;
@@ -576,8 +697,12 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
       observe() {}
       disconnect() {}
     },
-    requestAnimationFrame(fn) { fn(); },
-    cancelAnimationFrame() {},
+    requestAnimationFrame(fn) {
+      if (!manualFrames) return fn();
+      timers.set(fn, 'frame');
+      return fn;
+    },
+    cancelAnimationFrame(id) { timers.delete(id); },
     crypto: {getRandomValues: webcrypto.getRandomValues.bind(webcrypto)},
     window: {
       innerWidth: 1920, innerHeight: 1080, spectreAndroid: android,
@@ -587,7 +712,7 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
         hold(item, opts) { holds.push({title: item.title, ...opts}); }, release() { holds.push(null); }}),
     },
     navigator: {userAgent: webos ? 'Web0S Chrome' : agent, sendBeacon: () => false},
-    setTimeout(fn, delay) { const t = {fn, delay}; timers.set(t, delay); return t; },
+    setTimeout(fn, delay) { const t = {fn, delay}; if (delay === BREATH && !manualFrames) Promise.resolve().then(fn); else timers.set(t, delay); return t; },
     clearTimeout(t) { timers.delete(t); },
     async fetch(path, options = {}) {
       const body = options.body ? JSON.parse(options.body) : undefined;
@@ -601,7 +726,7 @@ function richSandbox({onFetch, webos = false, touch = false, loadRuntime, now = 
     vm.runInNewContext(tv('player.js'), sandbox);
   }
   vm.runInNewContext(tvSource.replace('import(url)', 'loadRuntime(url)'), sandbox);
-  return {ui: sandbox.ui, document, nodes, timers, requests, plays, holds, window: sandbox.window, events, observers};
+  return {ui: sandbox.ui, navigator: sandbox.navigator, document, nodes, timers, requests, plays, holds, window: sandbox.window, events, observers};
 }
 
 test('progressive Home fetches first 4 rows then appends remaining rows, guards rapid tab switches, and falls back without has_more', async () => {
@@ -1338,7 +1463,7 @@ test('TV virtualizes shelves and desktop and touch mount every shelf with native
     await s.ui.loadBrowseTab('home', 0);
     const catalog = s.document.querySelector('#rows-container').children[0];
     const shelf = catalog.children[0].shelf;
-    assert.equal(shelf.catalog.mounted.size, webos ? 3 : rows.length);
+    assert.equal(shelf.catalog.mounted.size, webos ? 2 : rows.length);
     if (webos) {
       assert.match(catalog.style.transform, /^translate3d/);
       assert.match(shelf.track.style.transform, /^translate3d/);
@@ -1605,6 +1730,212 @@ test('Search isolates TV chips from desktop matches, including Up from posters a
   }
 });
 
+test('TV opens a long Films catalogue in batches and stops when the viewer goes to Search', async () => {
+  const rows = Array.from({length: 16}, (_, id) => ({id: 'row-' + id, title: 'Row ' + id,
+    items: [{id: id + 1, title: 'Test', media_type: 'movie'}]}));
+  const s = richSandbox({webos: true, manualFrames: true, onFetch: () => ({rows})});
+  s.ui.state.tab = 'movies';
+  await s.ui.loadBrowseTab('movies', 0);
+  const track = s.document.querySelector('#rows-container').firstElementChild;
+  const nextBatch = async () => {
+    const timer = [...s.timers.keys()].find(t => t.delay === BREATH);
+    assert.ok(timer);
+    s.timers.delete(timer);
+    timer.fn();
+    await flush();
+  };
+  assert.equal(track.childElementCount, 4);
+  await nextBatch();
+  assert.equal(track.childElementCount, 8);
+  s.ui.switchTab('search');
+  await nextBatch();
+  assert.equal(track.childElementCount, 8);
+});
+
+test('an isolated scroll stays native, reversal cancels it and repeats keep up with the remote', () => {
+  let clock = 0;
+  const s = richSandbox({webos: true, manualFrames: true, now: () => clock});
+  s.window.onscrollend = null;
+  s.ui.reducedMotion.matches = false;
+  const calls = [], ends = new Set();
+  const list = {scrollTop: 0, scrollLeft: 0, offsetHeight: 900, scrollHeight: 5000, scrollTo: options => calls.push(options),
+    addEventListener(type, fn) { ends.add(fn); }, removeEventListener(type, fn) { ends.delete(fn); }};
+  const tick = ms => {
+    clock += ms;
+    const frames = [...s.timers].filter(([, kind]) => kind === 'frame');
+    assert.equal(frames.length, 1);
+    for (const [fn] of frames) { s.timers.delete(fn); fn(clock); }
+  };
+  s.ui.scrollToPoint(list, {top: 500});
+  assert.equal(calls[0].behavior, 'smooth');
+  assert.equal(ends.size, 1);
+  s.ui.scrollToPoint(list, {top: 0});
+  assert.equal(calls.at(-1).behavior, 'instant');
+  assert.equal(calls.at(-1).top, 0);
+  assert.equal(ends.size, 0);
+  s.ui.scrollToPoint(list, {top: 220});
+  for (let i = 2; i <= 12; i++) {
+    s.ui.scrollToPoint(list, {top: i * 220});
+    tick(80);
+    assert.ok(Math.abs(list.scrollTop - i * 220) < 20);
+  }
+  tick(40);
+  assert.equal(list.scrollTop, 12 * 220);
+  assert.deepEqual(calls.map(c => c.behavior), ['smooth','instant','smooth','instant']);
+  s.ui.scrollToPoint(list, {top: 2500});
+  s.ui.stopScroll(list);
+  assert.equal(ends.size, 0);
+});
+
+test('a late shelf page updates data only when its track has been evicted', async () => {
+  const s = richSandbox({webos: true, onFetch: () => ({items: [{id: 2, media_type: 'movie', title: 'Two'}]})});
+  const row = {data: {id: 'a', expandable: true, has_more: true, items: [{id: 1, media_type: 'movie', title: 'One'}]},
+    track: s.document.createElement('div'), section: s.document.createElement('section'), columns: 1, first: 0, index: 0};
+  row.catalog = {shelves: [row], track: s.document.createElement('div'), mounted: new Set()};
+  row.track.appendChild(s.document.createElement('button'));
+  const loading = s.ui.maybeExtendShelf(row, 0);
+  row.track.replaceChildren();
+  await loading;
+  assert.equal(row.max, 1);
+  assert.equal(row.track.childElementCount, 0);
+  s.ui.showWindow(row.catalog, 0);
+  assert.deepEqual(row.track.children.map(b => b.media.id), [1, 2]);
+});
+
+test('a long season starts around the resume point and a same-season refresh supersedes old batches', async () => {
+  const episodes = Array.from({length: 300}, (_, i) => ({episode_number: i + 1, is_aired: true, available: true}));
+  const s = richSandbox({webos: true, manualFrames: true, onFetch: () => ({season: {episodes}})});
+  const item = s.ui.state.currentDetail = {id: 5, media_type: 'tv', season_number: 1, episode_number: 250};
+  s.ui.state.selectedSeason = 1;
+  const list = s.document.querySelector('#episodes-list');
+  const rows = () => list.children.filter(c => c.episode);
+  const render = () => s.ui.loadEpisodes(item, 1, s.ui.state.seasonSeq);
+  await render();
+  assert.equal(rows().length, 10);
+  assert.equal(list.children[249].episode.episode_number, 250);
+  await render();
+  for (let step = 0; step < 70; step++) {
+    const timers = [...s.timers.keys()].filter(t => t.delay === BREATH);
+    if (!timers.length) break;
+    for (const t of timers) { s.timers.delete(t); t.fn(); }
+    await flush();
+  }
+  assert.deepEqual(rows().map(c => c.episode.episode_number), episodes.map(e => e.episode_number));
+  episodes[249].played = true;
+  await render();
+  assert.equal(rows().length, 7);
+  assert.equal(list.firstElementChild.episode.episode_number, 1);
+});
+
+test('fast correction and deletion send only the final field value', async () => {
+  const s = tvSearchKeyboard(() => ({results: []}));
+  s.ui.setFocus(s.a, false);
+  s.a.click();
+  s.b.click();
+  s.document.querySelector('#kb-backspace').click();
+  assert.equal(s.field.value, 'a');
+  assert.equal(s.requests.length, 0);
+  await s.fire(180);
+  await s.fire(340);
+  assert.equal(s.requests.length, 1);
+  assert.match(s.requests[0].path, /[?&]q=a&/);
+  assert.equal(s.ui.state.focusedEl, s.a);
+  assert.equal(s.grid.hasAttribute('aria-busy'), false);
+});
+
+function tvSearchKeyboard(onFetch) {
+  const s = richSandbox({webos: true, onFetch});
+  const $ = sel => s.document.querySelector(sel);
+  s.ui.state.tab = 'search';
+  s.ui.initSearchUI();
+  const app = $('#app'), grid = $('#search-results'), kb = $('#tv-keyboard');
+  const left = app.appendChild($('.search-left'));
+  left.appendChild(kb);
+  app.appendChild(grid);
+  left.querySelectorAll = sel => kb.querySelectorAll(sel);
+  const find = grid.querySelector;
+  grid.querySelector = sel => sel === '.card' ? grid.firstElementChild : find(sel);
+  const [a, b, , , , f] = kb.children;
+  const fire = async delay => {
+    const t = [...s.timers.keys()].find(t => t.delay === delay);
+    assert.ok(t, 'expected a timer for ' + delay);
+    s.timers.delete(t);
+    t.fn();
+    await flush();
+  };
+  return {...s, a, b, f, grid, field: $('#search-input'), fire};
+}
+
+test('TV typing updates letters immediately and only paints the latest answer after movement stops', async () => {
+  const s = tvSearchKeyboard(path => ({results: [{id: 12, title: new URLSearchParams(path.split('?')[1]).get('q')}]}));
+  await s.ui.runSearch('');
+  const old = s.grid.firstElementChild;
+  s.ui.setFocus(s.a, false);
+  s.a.click();
+  assert.equal(s.field.value, 'a');
+  await s.fire(180);
+  assert.equal(s.grid.firstElementChild, old, 'even an instant reply waits');
+  const idle = [...s.timers.keys()].find(t => t.delay === 340);
+  s.ui.setFocus(s.b, false);
+  assert.ok(idle && !s.timers.has(idle), 'moving the focus prolongs the pause');
+  s.b.click();
+  assert.equal(s.field.value, 'ab');
+  await s.fire(180);
+  assert.equal(s.grid.firstElementChild, old);
+  await s.fire(340);
+  assert.equal(s.grid.firstElementChild.media.title, 'ab');
+  assert.equal(s.ui.state.focusedEl, s.b);
+  assert.ok(!s.grid.hasAttribute('aria-busy'));
+});
+
+test('Right at the edge requests the latest results immediately and a new key cancels the transfer of focus', async () => {
+  for (const move of [false, true]) {
+    let reply;
+    const s = tvSearchKeyboard(() => new Promise(resolve => { reply = resolve; }));
+    s.ui.setFocus(s.f, false);
+    s.f.click();
+    assert.equal(s.ui.nextTarget(s.f, 'right'), null);
+    assert.equal(s.requests.length, 1);
+    assert.match(s.requests[0].path, /[?&]q=f&/);
+    assert.equal(s.ui.state.focusedEl, s.f);
+    if (move) s.ui.setFocus(s.b, false);
+    reply({results: [{id: 23, title: 'Film'}]});
+    await flush();
+    if (move) await s.fire(340);
+    assert.equal(s.grid.firstElementChild.media.id, 23);
+    assert.equal(s.ui.state.focusedEl, move ? s.b : s.grid.firstElementChild);
+    assert.equal(s.requests.length, 1);
+  }
+});
+
+test('Right can release a ready answer and Left returns to that letter', async () => {
+  const s = tvSearchKeyboard(() => ({results: [{id: 15, title: 'Five'}]}));
+  s.ui.setFocus(s.f, false);
+  s.f.click();
+  await s.fire(180);
+  assert.equal(s.grid.children.length, 0);
+  s.ui.nextTarget(s.f, 'right');
+  await flush();
+  assert.equal(s.ui.state.focusedEl, s.grid.firstElementChild);
+  assert.equal(s.ui.nextTarget(s.grid.firstElementChild, 'left'), s.f);
+  assert.equal(s.requests.length, 1);
+});
+
+test('leaving search discards a response waiting for keyboard idle and a scheduled deletion', async () => {
+  for (const ready of [true, false]) {
+    const s = tvSearchKeyboard(() => ({results: [{id: 24, title: 'Film'}]}));
+    s.ui.setFocus(s.a, false);
+    s.a.click();
+    if (ready) await s.fire(180);
+    else s.document.querySelector('#kb-backspace').click();
+    s.ui.switchTab('home');
+    await flush();
+    assert.equal(s.grid.childElementCount, 0);
+    assert.equal(s.grid.hasAttribute('aria-busy'), false);
+    assert.ok(![...s.timers.values()].some(t => t === 180 || t === 340));
+  }
+});
+
 test('Search keeps its current heading and posters until the latest response lands', async () => {
   const pending = new Map();
   const s = richSandbox({onFetch: path => new Promise(resolve => {
@@ -1812,7 +2143,7 @@ test('spotlight files stay off the ordinary Home, Movies and Seriess request pat
   assert.equal(s.actions.children.some(b => b.id === 'hero-spotlight-mute'), false);
 });
 
-test('premiere action, D-pad mute, 125 ms browsing, same-title episode and Back to top preserve shelf focus', async () => {
+test('premiere action, D-pad mute, 170 ms browsing, same-title episode and Back to top preserve shelf focus', async () => {
   const s = spotlightHome();
   await s.load();
   assert.deepEqual(s.imports, ['/tv/spotlights/runtime.js?v=63']);
@@ -1833,12 +2164,12 @@ test('premiere action, D-pad mute, 125 ms browsing, same-title episode and Back 
   s.ui.setFocus(first, false);
   assert.equal(s.log.at(-1), 'pause 0.18');
   assert.equal(s.ui.state.heroItem.title, 'First Light');
-  await s.fire(125);
+  await s.fire(170);
   assert.equal(s.ui.state.heroItem.title, 'Film');
   assert.ok(!s.actions.children.includes(mute));
   const featured = first.shelf.track.children[1];
   s.ui.setFocus(featured, false);
-  await s.fire(125);
+  await s.fire(170);
   assert.equal(s.log.at(-1), 'resume true');
   assert.equal(s.ui.state.heroItem.episode_number, 5);
   assert.match(s.actions.firstElementChild.innerHTML, /Resume S03·E05/);
@@ -1862,7 +2193,7 @@ test('browsing never shows the plain title before the drawn one', async () => {
   first.nextElementSibling = second;
   s.ui.state.focusedEl = first;
   s.ui.previewSelection(first);
-  await fire(125);
+  await fire(170);
   const plain = wrap.children[0];
   assert.equal(plain.textContent, 'Film 1');
   assert.equal(plain.style.visibility, 'hidden', 'its drawn title is on the way');
@@ -1875,7 +2206,7 @@ test('browsing never shows the plain title before the drawn one', async () => {
   const bare = card(film(3, {logo: ''}));
   s.ui.state.focusedEl = bare;
   s.ui.previewSelection(bare);
-  await fire(125);
+  await fire(170);
   assert.ok(!wrap.children[0].style.visibility);
 });
 
@@ -1910,7 +2241,7 @@ test('Magic Remote requires an 8 px move and 150 ms dwell, with instant D-pad an
   await s.fire(150);
   assert.equal(state.focusedEl, first);
   assert.equal(s.log.at(-1), 'pause 0.18');
-  await s.fire(125);
+  await s.fire(170);
   assert.equal(state.heroItem, first.media);
   move(home, 651, 40);
   await s.fire(150);
@@ -2121,7 +2452,7 @@ test('server-relative countdown aligns to minutes, never unlocks playback, and s
   assert.equal(s.log.at(-1), 'resume true');
   const first = s.ui.state.heroCard;
   s.ui.setFocus(first, false);
-  await s.fire(125);
+  await s.fire(170);
   s.ui.applySpotlight({});
   s.ui.applySpotlight({spotlight: premiere(), spotlight_clock: eventClock()});
   assert.equal(s.ui.state.heroItem, first.media);
@@ -3078,7 +3409,7 @@ test('Back to an ordinary Home shelf or a different Detail drops both stages and
   await s.load();
   const ordinary = s.ui.state.heroCard;
   s.ui.setFocus(ordinary, false);
-  await s.fire(125);
+  await s.fire(170);
   assert.equal(s.ui.state.heroItem.title, 'Film');
   await s.ui.openDetail(premiere().item);
   await flush();
@@ -3582,4 +3913,15 @@ test('the Android TV app gets the page of a television, with its keyboard and it
   s.ui.state.focusedEl = home;
   s.ui.handleBack();
   assert(!s.document.querySelector('#exit-overlay').classList.contains('hidden'));
+});
+
+test('a television scrolls a list by itself, and forgets a movement that never ended', async () => {
+  const src = tv('tv.js');
+  assert.match(src, /motion\?\.until < performance\.now\(\)/);
+  const css = tv('tv.css');
+  const block = css.slice(css.lastIndexOf('html.is-webos {'));
+  for (const list of ['#episodes-list', '#season-tabs', '#detail-scroll', '#search-results', '#releases-list']) {
+    assert.match(block, new RegExp(list + '[^{]*\\{ will-change: transform; \\}'));
+  }
+  assert.match(block, /\.episode-row \{ content-visibility: auto; contain-intrinsic-block-size: auto 9\.45rem; \}/);
 });
