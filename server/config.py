@@ -33,6 +33,7 @@ class Settings:
     local: bool = True
     tmdb: bool = True
     introdb: bool = True
+    fillers: bool = True
     trailers: bool = True
 
     @classmethod
@@ -45,6 +46,7 @@ class Settings:
             local=os.getenv("SPECTRE_LOCAL", "1") != "0",
             tmdb=os.getenv("SPECTRE_TMDB", "1") != "0",
             introdb=os.getenv("SPECTRE_INTRODB", "1") != "0",
+            fillers=os.getenv("SPECTRE_FILLERS", "1") != "0",
             trailers=os.getenv("SPECTRE_TRAILERS", "1") != "0",
             movies=path("MOVIES_DIR", media / "Movies"),
             series=path("SERIES_DIR", media / "Series"),

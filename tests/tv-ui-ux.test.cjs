@@ -121,6 +121,14 @@ test('card playback progress stays fractional beside an arriving title badge, ra
   }
 });
 
+test('no fade keeps its hold on a picture once it is over', () => {
+  // "both" or "forwards" cost the television a layer for every card: 38 frames a second instead of 56.
+  for (const file of ['tv.css', 'player.css']) {
+    const css = readFileSync(join(__dirname, '../web/tv', file), 'utf8');
+    for (const [rule] of css.matchAll(/animation[^;}]*\breveal\b[^;}]*/g)) assert.doesNotMatch(rule, /both|forwards/);
+  }
+});
+
 test('the browse window mounts at most four shelves and preserves horizontal positions in both directions', () => {
   const {ui, detail} = fixture();
   const catalog = {track: {style: {}}, mounted: new Set()};

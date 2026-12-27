@@ -5,7 +5,7 @@ window.createSpectrePlayer = function (ui) {
   const root = $('player'), prep = $('p-prep'), drawer = $('p-drawer');
   const video = /** @type {HTMLVideoElement} */ ($('screen'));
   const elBack = $('p-back'), elCancel = $('p-cancel'), elRewind = $('p-rewind'), elForward = $('p-forward'),
-    elTracks = $('p-tracks'), elNext = $('p-next'), elToggle = $('p-toggle'), elControls = $('p-controls'),
+    elTracks = $('p-tracks'), elNext = $('p-next'), elFiller = $('p-filler'), elFillerLabel = $('p-filler-label'), elToggle = $('p-toggle'), elControls = $('p-controls'),
     elBadges = $('p-badges'), elEnds = $('p-ends'), elClock = $('p-clock'), elToast = $('p-toast'), elBusy = $('p-busy'),
     elPos = $('p-pos'), elRemaining = $('p-remaining'), elDuration = $('p-duration'),
     elBuffered = $('p-buffered'), elPlayed = $('p-played'), elHead = $('p-head'), elSubs = $('p-subs'), elPics = $('p-pics'),
@@ -65,6 +65,7 @@ window.createSpectrePlayer = function (ui) {
   elReady.insertAdjacentHTML('afterbegin', ui.icon('check'));
   elRewind.innerHTML = elForward.innerHTML = turn + '<span class="p-sec">10</span>';
   elTracks.insertAdjacentHTML('afterbegin', svg('<rect x="2" y="4" width="20" height="14" rx="3"/><path d="M7 18v3l5-3M6 10h4m4 0h4M6 14h12"/>'));
+  elFiller.insertAdjacentHTML('afterbegin', svg('<path fill="currentColor" d="M3 5l9 7-9 7zM12 5l9 7-9 7z"/>'));
   elNext.insertAdjacentHTML('afterbegin', svg('<path fill="currentColor" d="M4 5l12 7-12 7z"/><path d="M19 5v14"/>'));
   const iconVolOn = svg('<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/>');
   const iconVolLow = svg('<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>');
@@ -418,7 +419,9 @@ window.createSpectrePlayer = function (ui) {
     const t = Math.max(0, Math.floor(seconds || 0));
     return (t >= 3600 ? Math.floor(t / 3600) + ':' : '') + pad(Math.floor(t / 60) % 60) + ':' + pad(t % 60);
   };
-  const episode = s => s.body.media_type === 'tv' ? 'S' + pad(s.body.season) + ' · E' + pad(s.body.episode)
+  const FILLER = {full: ' · Filler', half: ' · Half filler'};
+  const number = ({season, episode, filler}) => 'S' + pad(season) + ' · E' + pad(episode) + (FILLER[filler] || '');
+  const episode = s => s.body.media_type === 'tv' ? number({season: s.body.season, episode: s.body.episode, filler: s.play?.filler})
     + (s.options.name ? '   ' + s.options.name : '') : '';
   const current = s => s.seekingTo != null ? s.seekingTo : dropped(s) ? s.startAt : video.currentTime + (s.play ? s.play.t0 : 0);
   const media = !television && navigator.mediaSession;
@@ -495,7 +498,7 @@ window.createSpectrePlayer = function (ui) {
     }
   }
   function osdButtons() {
-    const btns = [elBack, elRewind, elToggle, elForward, elTracks, elNext];
+    const btns = [elBack, elRewind, elToggle, elForward, elFiller, elTracks, elNext];
     if (!television) btns.push(muteBtn, pipBtn, airplayBtn, fsBtn);
     return btns.filter(el => el && !el.hidden);
   }
@@ -669,6 +672,18 @@ window.createSpectrePlayer = function (ui) {
   function hideMarkers() {
     elSkip.hidden = elCountdown.hidden = true;
     root.classList.remove('skip-on', 'countdown-on');
+    if (session) session.fillerAt = null;
+    if (!session?.fillerScene) return;
+    session.fillerScene = null;      // During a jump nobody knows which scene comes next.
+    showFiller('');
+  }
+  function showFiller(label) {
+    const focused = document.activeElement === elFiller;
+    elFiller.hidden = !label;
+    if (label) {
+      setText(elFillerLabel, label);
+      elFiller.title = label;
+    } else if (focused) elToggle.focus({preventScroll: true});
   }
   // A seek stops short of the end: the credits card and 'Finish' finish a title, a held key never does.
   const lastStop = s => Math.max(current(s), s.play.duration - 15);
@@ -708,11 +723,24 @@ window.createSpectrePlayer = function (ui) {
       s.cancelNext = false;
     }
     s.skip = kind ? segments[kind] : null;
-    if (kind) aim(skipEnd(s, s.skip), true);
-    pill.hidden = !kind && !(outro && s.body.media_type === 'movie');
+    // A filler scene can last ten minutes: the button takes OK for its first half minute, then stays with the controls.
+    const scene = (segments.fillers || []).find(m => pos >= m.start && pos <= m.end - 1 && skipEnd(s, m) > pos);
+    const whole = s.play.filler === 'full' && !!s.play.next_story;
+    const filler = whole ? 'episode' : scene && !outro ? scene.start : null;
+    s.fillerScene = whole || filler == null ? null : scene;
+    showFiller(filler == null ? '' : whole ? 'Skip filler' : 'Skip filler scene');
+    // Half a minute in all for each: whoever lets it pass, resumes later or goes back gets OK as pause again.
+    const spent = s.fillerSpent ||= new Map();
+    const offered = !kind && !outro && filler != null && (spent.get(filler) || 0) < 30 && (!whole || pos < 300);
+    if (offered && s.fillerAt != null) spent.set(filler, (spent.get(filler) || 0) + Math.abs(pos - s.fillerAt));
+    s.fillerAt = offered ? pos : null;
+    if (offered && !whole) s.skip = s.fillerScene;
+    if (s.skip) aim(skipEnd(s, s.skip), true);
+    pill.hidden = !kind && !offered && !(outro && s.body.media_type === 'movie');
     root.classList.toggle('skip-on', !pill.hidden);
     if (!pill.hidden) {
-      setText(elSkip, kind === 'recap' ? 'Skip recap' : kind ? 'Skip intro' : 'Finish · Back');
+      setText(elSkip, kind === 'recap' ? 'Skip recap' : kind ? 'Skip intro' : !offered ? 'Finish · Back'
+        : !whole ? 'Skip filler scene' : 'Filler episode · Go to ' + number(s.play.next_story));
       const openingOsd = root.classList.contains('osd-on') && !video.paused && Date.now() - s.playingAt < 5000;
       if ((!root.classList.contains('osd-on') || (openingOsd && !s.osdNav)) && document.activeElement !== pill) {
         pill.focus({preventScroll: true});
@@ -740,7 +768,7 @@ window.createSpectrePlayer = function (ui) {
     const bar = countdownBar || (card.querySelector && card.querySelector('i'));
     if (autoAdvances >= 3) {
       setText(elUp, 'Still watching?');
-      setText(elNextTitle, 'S' + pad(target.season) + ' · E' + pad(target.episode) + (target.name ? ' · ' + target.name : ''));
+      setText(elNextTitle, number(target) + (target.name ? ' · ' + target.name : ''));
       elReady.hidden = !target.ready;
       if (bar) bar.style.transform = 'scaleX(0)';
       s.countFrom = null;     // The count starts with the answer, not before it.
@@ -749,7 +777,7 @@ window.createSpectrePlayer = function (ui) {
     if (s.countFrom == null || pos < s.countFrom) s.countFrom = pos;
     const wait = marked ? 10 : Math.max(1, s.play.duration - s.countFrom);
     const remaining = Math.max(0, wait - (pos - s.countFrom));
-    setText(elUp, 'S' + pad(target.season) + ' · E' + pad(target.episode) + '   in ' + Math.ceil(remaining) + ' s');
+    setText(elUp, number(target) + '   in ' + Math.ceil(remaining) + ' s');
     setText(elNextTitle, target.name || 'Episode ' + target.episode);
     elReady.hidden = !target.ready;
     if (bar) bar.style.transform = 'scaleX(' + (1 - remaining / wait) + ')';
@@ -767,8 +795,17 @@ window.createSpectrePlayer = function (ui) {
     if (!s || !s.play || elSkip.hidden) return;
     elSkip.hidden = true;
     root.classList.remove('skip-on');
-    if (!s.skip) return close(true);
-    const dest = skipEnd(s, s.skip);
+    if (!s.skip) return s.play.filler === 'full' && s.play.next_story ? skipFiller() : close(true);
+    leap(s, s.skip);
+  }
+  function skipFiller() {
+    const s = session;
+    if (!s?.play) return;
+    if (s.fillerScene) leap(s, s.fillerScene);
+    else if (s.play.filler === 'full') next(false, s.play.next_story);
+  }
+  function leap(s, marker) {
+    const dest = skipEnd(s, marker);
     s.skip = null;
     if (dest <= current(s)) return toast('Still loading.');
     s.skippedTo = dest;
@@ -863,7 +900,7 @@ window.createSpectrePlayer = function (ui) {
     resetVideo(s);
     setBusy(false);
     if (!s.endedExternally && !s.stopSent) stopping = stop(payload, shuttingDown);
-    root.hidden = true;
+    root.hidden = elFiller.hidden = true;
     root.classList.remove('osd-on', 'scrubbing', 'drawer-open', 'skip-on', 'countdown-on');
     drawer.hidden = true;
     drawer.innerHTML = '';
@@ -946,6 +983,9 @@ window.createSpectrePlayer = function (ui) {
     if (s.play && data.play) {
       s.play.segments = data.play.segments || data.segments || s.play.segments;
       s.play.thumbs = data.play.thumbs || s.play.thumbs;     // Ready a few minutes after the download.
+      s.play.filler = data.play.filler;
+      s.play.next_story = data.play.next_story;
+      setText(elEpisode, episode(s));
     }
     // The next episode can also turn out to be nowhere: then nothing is announced at the end of this one.
     if (s.play && data.play && data.play.next !== undefined) {
@@ -1070,6 +1110,8 @@ window.createSpectrePlayer = function (ui) {
     resetCues(s);
     updateBadges(s);
     elNext.hidden = !play.next;
+    showFiller('');
+    setText(elEpisode, episode(s));
     elCountdown.hidden = true;
     root.classList.remove('countdown-on');
     if (!s.extent && (!play.progressive || s.source === 'disk')) s.extent = play.duration;
@@ -1511,10 +1553,9 @@ window.createSpectrePlayer = function (ui) {
     if (r.data.play) attach(s, r.data.play, same);
     schedule(s, s.play ? 3000 : Math.max(20, 200 - Math.max(0, Date.now() - openStart)));
   }
-  function next(auto) {
+  function next(auto, target = session?.play?.next) {
     const s = session;
-    if (!s || !s.play || !s.play.next) return;
-    const target = s.play.next;
+    if (!s || !s.play || !target) return;
     const isAuto = auto === true;
     autoAdvances = isAuto ? autoAdvances + 1 : 0;
     const outroStart = s.play.segments && s.play.segments.outro ? s.play.segments.outro.start : s.play.duration * 0.85;
@@ -2297,6 +2338,7 @@ window.createSpectrePlayer = function (ui) {
   elForward.onclick = () => { autoAdvances = 0; scrub(10, false, null, television ? 600 : 180); };
   elRewind.onclick = () => { autoAdvances = 0; scrub(-10, false, null, television ? 600 : 180); };
   elNext.onclick = elPlayNext.onclick = () => next(false);
+  elFiller.onclick = () => { autoAdvances = 0; skipFiller(); };
   elStay.onclick = () => { autoAdvances = 0; stay(); };
   elSkip.onclick = () => { autoAdvances = 0; skipMarker(); };
   function scrubTarget(x) {

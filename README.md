@@ -93,6 +93,7 @@ Each integration can be turned off independently. Restart the server after chang
 - **Folders** are the default source. Set `SPECTRE_LOCAL=0` to disable them. The [source interface](server/sources/base.py) lets another source supply the same movie and episode information.
 - **TMDB** uses title and year for matching and receives search terms and title IDs when configured. Matches run in the background. Set `SPECTRE_TMDB=0` to disable it even with a saved key. This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **IntroDB** can fill missing chapter markers using the show’s IMDb ID, season and episode. Set `SPECTRE_INTRODB=0` to rely on chapters in the file.
+- **Anime Filler List** and **Anime Skip** mark filler: a label on the episodes of an anime, a button to the next episode of the story, and one to skip a filler scene that viewers have marked. Few episodes have marked scenes. Only the title of the show is sent. Set `SPECTRE_FILLERS=0` to turn both off.
 - **Trailers** use yt-dlp and FFmpeg. Install with `python -m pip install -U yt-dlp` in the same environment. The Docker image includes it. Availability depends on YouTube and your region. Set `SPECTRE_TRAILERS=0` to disable trailer lookup and serving.
 - **spectre-lt** can play a video while it arrives. It is off unless you set `SPECTRE_TORRENTS_DIR`. See [Watch while it downloads](#watch-while-it-downloads).
 - **Your own source** adds videos from anywhere else. See [Write your own module](#write-your-own-module).

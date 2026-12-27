@@ -3112,7 +3112,7 @@
         <span class="episode-copy">
           <span class="ep-heading">
             <strong class="ep-title">${Number(ep.episode_number)}. ${esc(typo(ep.name))}</strong>
-            <span class="ep-meta-right"><span class="ep-state"></span>${rightMeta ? `<span class="ep-runtime">${esc(rightMeta)}</span>` : ''}</span>
+            <span class="ep-meta-right">${ep.filler ? `<span class="ep-filler">${ep.filler === 'full' ? 'Filler' : 'Half filler'}</span>` : ''}<span class="ep-state"></span>${rightMeta ? `<span class="ep-runtime">${esc(rightMeta)}</span>` : ''}</span>
           </span>
           <span class="ep-overview${ep.overview ? '' : ' ep-upcoming-copy'}">${esc(copy)}</span>
         </span>`;

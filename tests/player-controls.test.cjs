@@ -5,7 +5,7 @@ const path = require('node:path');
 const {test} = require('node:test');
 const vm = require('node:vm');
 
-async function playerFixture({segments = {}, next = null, extent = 1800, dl = null, type = 'tv', download = null, clock = null, userAgent = 'fixture', Image, thumbs} = {}) {
+async function playerFixture({segments = {}, next = null, extent = 1800, dl = null, type = 'tv', download = null, clock = null, userAgent = 'fixture', Image, thumbs, filler, next_story} = {}) {
   const nodes = new Map(), requests = [], timers = [];
   const document = {addEventListener() {}, getElementById: element, activeElement: null};
   function element(id) {
@@ -50,7 +50,7 @@ async function playerFixture({segments = {}, next = null, extent = 1800, dl = nu
     };
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/tv/player.js'), 'utf8'), sandbox);
-  const play = {duration: 1800, segments, next, mode: 'A', start: 0, t0: 0, url: '/test.mp4',
+  const play = {duration: 1800, segments, next, filler, next_story, mode: 'A', start: 0, t0: 0, url: '/test.mp4',
     audio: [], subs: [], audio_sel: -1, sub_sel: -1, progressive: extent < 1800, thumbs};
   let answer = play;
   const api = async (url, {body}) => {
@@ -95,6 +95,100 @@ test('recap and intro inclusive windows, one OK, no accidental skip beyond end m
   assert.equal(f.video.currentTime, 105);
   f.video.dispatch('seeked');
   assert(button.hidden);
+});
+
+const NEXT_STORY = {filler: 'full', next: {season: 3, episode: 2, filler: 'full'}, next_story: {season: 3, episode: 4, name: 'The story'}};
+
+test('a filler episode offers the next one of the story, on OK for half a minute in all and then in the controls', async () => {
+  const f = await playerFixture({...NEXT_STORY, segments: {intro: {start: 10, end: 100}}});
+  const pill = f.element('p-skip'), control = f.element('p-filler');
+  f.at(1);
+  f.hideOSD();
+  assert.match(f.element('p-episode').textContent, /^S01 · E01 · Filler/);
+  assert.equal(pill.textContent, 'Filler episode · Go to S03 · E04');
+  assert(!control.hidden);
+  f.at(12);
+  assert.equal(pill.textContent, 'Skip intro', 'the intro still has its own button');
+  f.key(13);
+  assert.equal(f.video.currentTime, 100);
+  f.video.dispatch('seeked');
+  f.at(101);
+  assert.equal(pill.textContent, 'Filler episode · Go to S03 · E04', 'skipping the intro does not lose the offer');
+  assert(!pill.hidden);
+  f.at(125);
+  f.at(140);
+  f.at(141);
+  assert(pill.hidden, 'OK pauses again');
+  f.at(3);
+  assert(pill.hidden, 'going back does not bring it up again');
+  control.onclick();
+  assert.equal(f.requests.at(-1).body.season, 3);
+  assert.equal(f.requests.at(-1).body.episode, 4);
+});
+
+test('a filler episode resumed in the middle leaves OK alone', async () => {
+  const f = await playerFixture(NEXT_STORY);
+  f.at(700);
+  f.hideOSD();
+  assert(f.element('p-skip').hidden);
+  assert(!f.element('p-filler').hidden);
+});
+
+test('a button that goes away hands the focus to the one beside it', async () => {
+  const f = await playerFixture({filler: 'half', segments: {fillers: [{start: 200, end: 500}]}});
+  f.at(250);
+  f.element('p-filler').focus();
+  f.at(500);
+  assert(f.element('p-filler').hidden);
+  assert.equal(f.document.activeElement, f.element('p-toggle'));
+});
+
+test('OK on the filler button opens the next episode of the story', async () => {
+  const f = await playerFixture({filler: 'full', next_story: {season: 2, episode: 1}});
+  f.at(2);
+  f.hideOSD();
+  f.key(13);
+  assert.equal(f.requests.at(-1).body.season, 2);
+});
+
+test('nothing is offered without an episode to go to, nor for a half filler without marked scenes', async () => {
+  for (const options of [{filler: 'full', next_story: null}, {filler: 'half', next_story: null}, {}]) {
+    const f = await playerFixture(options);
+    f.at(5);
+    assert(f.element('p-skip').hidden);
+    assert(f.element('p-filler').hidden);
+  }
+});
+
+test('each filler scene of a half filler can be skipped, one after the other', async () => {
+  const f = await playerFixture({filler: 'half', segments: {fillers: [{start: 200, end: 500}, {start: 900, end: 1200}]}});
+  const pill = f.element('p-skip'), control = f.element('p-filler');
+  f.at(150);
+  f.hideOSD();
+  assert(pill.hidden && control.hidden);
+  f.at(201);
+  assert.equal(pill.textContent, 'Skip filler scene');
+  f.key(13);
+  assert.equal(f.video.currentTime, 500);
+  f.video.dispatch('seeked');
+  f.at(501);
+  assert(pill.hidden && control.hidden);
+  f.at(900);
+  assert(!pill.hidden);
+  f.at(931);
+  f.at(940);
+  assert(pill.hidden && !control.hidden, 'later on only the controls keep it');
+  await f.beat({segments: {fillers: [{start: 200, end: 500}, {start: 900, end: 1200}]}});
+  f.at(945);
+  assert(pill.hidden, 'a beat of the server does not bring it back');
+  control.onclick();
+  assert.equal(f.video.currentTime, 1200);
+});
+
+test('the card at the end says that the next episode is filler', async () => {
+  const f = await playerFixture({segments: {outro: {start: 1690, end: 1800}}, next: {season: 1, episode: 2, filler: 'full'}});
+  f.at(1690);
+  assert.match(f.element('p-up').textContent, /^S01 · E02 · Filler/);
 });
 
 test('after Back hides the controls, a trembling Magic Remote leaves them hidden and a sweep shows them', async () => {
@@ -644,7 +738,7 @@ async function domPlayerFixture({webos = false, app = null, userAgent = null, vt
   }
   const baseIds = [
     'body', 'player', 'screen', 'p-subs', 'p-pics', 'p-pics-high', 'p-pics-low', 'p-osd', 'p-controls', 'p-back', 'p-rewind', 'p-toggle',
-    'p-forward', 'p-tracks', 'p-next', 'p-prep', 'p-prep-title', 'p-prep-ep', 'p-prep-back', 'p-busy',
+    'p-forward', 'p-tracks', 'p-next', 'p-filler', 'p-filler-label', 'p-prep', 'p-prep-title', 'p-prep-ep', 'p-prep-back', 'p-busy',
     'p-error', 'p-retry', 'p-stats', 'p-cancel', 'p-skip', 'p-countdown',
     'p-play-next', 'p-stay', 'p-up', 'p-next-title', 'p-ready', 'p-toast', 'p-drawer', 'p-scrub',
     'p-bubble', 'p-shot', 'p-buffered', 'p-played', 'p-head', 'p-pos', 'p-remaining', 'p-duration', 'p-title',
