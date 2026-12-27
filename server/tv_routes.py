@@ -9,7 +9,7 @@ import threading
 import time
 from flask import Blueprint, Response, abort, current_app, jsonify, request
 
-from . import core, tv_catalog, tv_db, tv_library
+from . import core, tv_catalog, tv_db, tv_fillers, tv_library
 from .config import REGION
 from .sources.base import Refused
 
@@ -169,6 +169,13 @@ def tv_season(tmdb_id, season_num):
         return jsonify(ok=True, season=data)
     except Exception as exc:
         return jsonify(ok=False, error=_safe_error(exc, 'Season temporarily unavailable.')), 502
+
+
+@tv_bp.get('/fillers/<int:tmdb_id>')
+def tv_filler_labels(tmdb_id):
+    """Read only the cached labels. An empty map is a finished lookup, null is still pending."""
+    known = tv_fillers.cached(tmdb_id)
+    return jsonify(ok=True, kinds=known.get('kinds', {}) if known is not None else None)
 
 
 @tv_bp.get('/search')

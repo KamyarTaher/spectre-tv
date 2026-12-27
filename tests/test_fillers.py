@@ -8,8 +8,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from flask import Flask
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import core, streamer, tv_catalog, tv_db, tv_fillers, tv_library
+from server import core, streamer, tv_catalog, tv_db, tv_fillers, tv_library, tv_routes
 from server.config import LANGUAGE
 
 ANIME = dict(name='Hero × School', original_name='ヒーロー', original_language='ja', genres=[dict(id=16)],
@@ -121,17 +123,39 @@ class Episodes(Fixture):
         tv_db.cache_set('tmdb_cache', 'fillers:7', {}, -1)
         self.assertEqual(self.labels()['1:2'], 'full')
 
-    def test_a_page_waits_once_and_not_for_long(self):
+    def test_the_first_season_does_not_wait_and_the_page_can_read_just_the_labels_later(self):
+        path = tv_catalog._tmdb_cache_key('/tv/7', tv_catalog._DETAIL_TMDB_PARAMS)
+        tv_db.cache_set('tmdb_cache', path, ANIME, -5)
+        app = Flask(__name__)
+        app.register_blueprint(tv_routes.tv_bp)
+        client = app.test_client()
         gate = threading.Event()
-        self.addCleanup(gate.set)
-        with patch.object(tv_fillers, '_refresh', side_effect=lambda tid: gate.wait(5)):
-            began = time.monotonic()
-            for _ in range(3):
-                tv_fillers.warm(7, patience=.2)
-            self.assertLess(time.monotonic() - began, .5)
-            job = tv_fillers._running[7][0]
-            gate.set()
-            job.join(5)
+        refresh = tv_fillers._refresh
+
+        def slow(tid):
+            gate.wait(5)
+            refresh(tid)
+
+        with patch.object(tv_fillers, '_refresh', side_effect=slow) as lookup, \
+                patch.object(tv_db, 'get_secret', return_value='key'), \
+                patch.object(tv_catalog, '_get_live_downloads', return_value=({}, [])):
+            try:
+                began = time.monotonic()
+                for n in (1, 2, 1):
+                    season = client.get(f'/api/tv/season/7/{n}').get_json()['season']
+                    self.assertTrue(season['fillers_pending'])
+                    self.assertEqual([e['filler'] for e in season['episodes']], [None] * 3)
+                self.assertIsNone(client.get('/api/tv/fillers/7').get_json()['kinds'])
+                self.assertLess(time.monotonic() - began, 1)
+            finally:
+                gate.set()
+                tv_fillers.warm(7, wait=5)
+            lookup.assert_called_once_with(7)
+        self.assertEqual(client.get('/api/tv/fillers/7').get_json()['kinds'],
+                         {'1:2': 'full', '1:3': 'full', '2:1': 'half', '2:3': 'full'})
+        tv_db.cache_set('tmdb_cache', 'fillers:7', {}, 60)
+        self.assertEqual(client.get('/api/tv/fillers/7').get_json()['kinds'], {})
+        self.assertEqual(len(self.asked), 2)
 
     def test_all_processes_together_keep_the_delay_of_the_guide(self):
         asked = []
@@ -152,17 +176,19 @@ class Episodes(Fixture):
         self.assertEqual(len(self.asked), 1)
 
     def test_the_season_of_an_anime_opened_from_the_search_carries_the_labels(self):
+        self.labels()
         path = tv_catalog._tmdb_cache_key('/tv/7', tv_catalog._DETAIL_TMDB_PARAMS)
         tv_db.cache_set('tmdb_cache', path, ANIME, -5)
         with patch.object(tv_db, 'get_secret', return_value='key'), patch.object(tv_catalog, '_get_live_downloads', return_value=({}, [])):
             season = tv_catalog.get_season_episodes(7, 1)
+        self.assertFalse(season['fillers_pending'])
         self.assertEqual([e['filler'] for e in season['episodes']], [None, 'full', 'full'])
 
     def test_a_series_that_is_no_anime_never_waits(self):
         tv_db.cache_set('tmdb_cache', f'/tv/7?language={LANGUAGE}', dict(ANIME, original_language='en'), 60)
         with patch.object(tv_catalog, '_get_live_downloads', return_value=({}, [])), \
                 patch.object(tv_fillers, 'warm') as warm:
-            tv_catalog.get_season_episodes(7, 1)
+            self.assertFalse(tv_catalog.get_season_episodes(7, 1)['fillers_pending'])
         warm.assert_not_called()
 
     def test_the_story_goes_on_after_every_filler_in_a_row(self):

@@ -2138,8 +2138,9 @@ def get_season_episodes(tmdb_id, season_number):
             'download_eta': dl.get('eta', 0),
             **{k: prog.get(k, 0) for k in ('played', 'played_pct', 'remaining_min', 'resume_ticks')},
         })
-    if is_anime(tmdb_id):
-        tv_fillers.warm(tmdb_id, patience=2.5)
+    anime = is_anime(tmdb_id)
+    if anime:
+        tv_fillers.warm(tmdb_id)
     labels = tv_fillers.cached(tmdb_id)
     for e in episodes:
         e['filler'] = tv_fillers.kind(labels, int(season_number), e['episode_number'])
@@ -2153,6 +2154,7 @@ def get_season_episodes(tmdb_id, season_number):
         'air_date': raw.get('air_date') or '',
         'watched_count': watched_count,
         'available_count': available_count,
+        'fillers_pending': anime and labels is None,
         'episodes': episodes, **_season_state(len(episodes), aired),
     }
 

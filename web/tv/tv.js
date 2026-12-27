@@ -3311,6 +3311,31 @@
     }
   }
 
+  const fillerBadge = kind => kind ? `<span class="ep-filler">${kind === 'full' ? 'Filler' : 'Half filler'}</span>` : '';
+
+  async function finishFillers(id, season, stored, current) {
+    // A first lookup can take several seconds. Ask only for the labels, leaving focus, images and scroll alone.
+    for (const delay of [750, 1500, 2500, 4000, 5000, 8000, 10000, 15000, 15000, 15000]) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (playbackDone) await playbackDone;
+      if (!current()) return;
+      if (document.hidden) continue;
+      const r = await api(`/api/tv/fillers/${id}`, {retry: false, timeout: 3000});
+      if (playbackDone) await playbackDone;
+      if (!current()) return;
+      if (!r.ok || !r.data.kinds) continue;
+      // Rows built later and the next visit to this season use the same marks.
+      for (const data of [state.seasonData, stored]) {
+        data.fillers_pending = false;
+        for (const ep of data.episodes) ep.filler = r.data.kinds[season + ':' + ep.episode_number] || null;
+      }
+      for (const row of $$('#episodes-list .episode-row')) {
+        if (row.episode.filler) $('.ep-state', row).insertAdjacentHTML('beforebegin', fillerBadge(row.episode.filler));
+      }
+      return;
+    }
+  }
+
   async function loadEpisodes(item, season, seq) {
     const render = ++episodeRender;
     const current = () => state.seasonSeq === seq && episodeRender === render;
@@ -3329,6 +3354,7 @@
     state.seasonData = r.ok ? { ...r.data.season, itemId: item.id, episodes: (r.data.season.episodes || []).map(ep => ({...ep})) }
       : { episodes: [], is_season_unreleased: true };
     const episodes = state.seasonData.episodes;
+    if (state.seasonData.fillers_pending && episodes.length) finishFillers(item.id, season, r.data.season, current);
     // A short season fits in the TV's layer budget. A long anime keeps the same list with offscreen rows skipped.
     list.classList.toggle('short-season', television && episodes.length <= 32);
     if (episodes.some(ep => arriving(ep.status))) pollDownloads();
@@ -3365,7 +3391,7 @@
         <span class="episode-copy">
           <span class="ep-heading">
             <strong class="ep-title">${Number(ep.episode_number)}. ${esc(typo(ep.name))}</strong>
-            <span class="ep-meta-right">${ep.filler ? `<span class="ep-filler">${ep.filler === 'full' ? 'Filler' : 'Half filler'}</span>` : ''}<span class="ep-state"></span>${rightMeta ? `<span class="ep-runtime">${esc(rightMeta)}</span>` : ''}</span>
+            <span class="ep-meta-right">${fillerBadge(ep.filler)}<span class="ep-state"></span>${rightMeta ? `<span class="ep-runtime">${esc(rightMeta)}</span>` : ''}</span>
           </span>
           <span class="ep-overview${ep.overview ? '' : ' ep-upcoming-copy'}">${esc(copy)}</span>
         </span>`;

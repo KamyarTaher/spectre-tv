@@ -1125,6 +1125,60 @@ async function seriesPage({episodes, item = {}, seasons = [1]} = {}) {
 const aired = (...changes) => changes.map((change, i) => ({
   episode_number: i + 1, name: 'Episode ' + (i + 1), is_aired: true, available: false, play: {state: 'unavailable'}, ...change}));
 
+test('late filler labels land in place, survive a revisit and never change a different season', async () => {
+  const show = {id: 51, media_type: 'tv', title: 'Story', seasons: [{season_number: 1}, {season_number: 2}]};
+  let answer;
+  const s = richSandbox({webos: true, onFetch: async path => {
+    if (path === '/api/tv/fillers/51') return new Promise(resolve => { answer = resolve; });
+    return {season: {fillers_pending: true, episodes: aired({}, {}, {})}};
+  }});
+  const list = s.document.querySelector('#episodes-list');
+  s.document.querySelectorAll = selector => selector === '#episodes-list .episode-row' ? [...list.children] : [];
+  const load = async n => {
+    s.ui.state.selectedSeason = n;
+    await s.ui.loadEpisodes(show, n, ++s.ui.state.seasonSeq);
+    for (const row of list.children) {
+      row.querySelector('.ep-state').insertAdjacentHTML = (where, html) => {
+        assert.equal(where, 'beforebegin');
+        row.badge = html;
+      };
+    }
+  };
+  const tick = async delay => {
+    const t = [...s.timers.keys()].find(t => t.delay === delay);
+    assert(t, 'waiting for the labels');
+    s.timers.delete(t);
+    t.fn();
+    await flush();
+  };
+  await load(1);
+  const row = list.children[0];
+  row.focus();
+  list.scrollTop = 42;
+  await tick(750);
+  answer({kinds: null});
+  await flush();
+  await tick(1500);
+  answer({kinds: {'1:1': 'full', '1:3': 'half'}});
+  await flush();
+  assert.equal(s.document.activeElement, row);
+  assert.equal(list.scrollTop, 42);
+  assert.equal(list.children[0], row);
+  assert.match(row.badge, />Filler</);
+  assert.equal(list.children[1].badge, undefined);
+  assert.match(list.children[2].badge, />Half filler</);
+  await load(2);
+  await tick(750);
+  await load(1);
+  answer({kinds: {'2:2': 'full'}});
+  await flush();
+  assert.equal(s.requests.filter(r => r.path.includes('/season/')).length, 2);
+  assert.match(list.children[0].innerHTML, />Filler</);
+  assert.equal(list.children[1].episode.filler, null);
+  assert.equal(s.ui.state.seasonData.fillers_pending, false);
+  assert(![...s.timers.keys()].some(t => t.delay === 750));
+});
+
 test('on the TV a title of the disk is held once the focus stays on it, and let go when the page is left', async () => {
   const film = {id: 9, media_type: 'movie', title: 'Film', available: true, trailer_key: 'abcdef'};
   const open = async (item, options = {}) => {

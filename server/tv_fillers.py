@@ -133,6 +133,8 @@ def _refresh(tmdb_id):
 
 def cached(tmdb_id):
     """What is known now, however old. None: never looked up."""
+    if not core.settings.fillers:
+        return {}
     return tv_db.cache_get('tmdb_cache', f'fillers:{tmdb_id}', allow_stale=True)
 
 
@@ -152,20 +154,17 @@ def _look_up(tmdb_id):
             _running.pop(tmdb_id, None)
 
 
-def warm(tmdb_id, wait=0, patience=None):
-    """Look an anime up in the background if it is not known, or a week old. `wait`: seconds a background task gives
-    it. `patience`: seconds a page gives it from its start, and only while nothing at all is known."""
+def warm(tmdb_id, wait=0):
+    """Refresh a missing or week-old guide. Only background tasks wait for it, never the episode list."""
     tmdb_id = int(tmdb_id)
     if tv_db.cache_get('tmdb_cache', f'fillers:{tmdb_id}') is not None:
         return
     with _lock:
         if tmdb_id not in _running:
             job = threading.Thread(target=_look_up, args=(tmdb_id,), daemon=True)
-            _running[tmdb_id] = job, time.monotonic()
+            _running[tmdb_id] = job
             job.start()
-        job, started = _running[tmdb_id]
-    if patience and cached(tmdb_id) is None:
-        wait = started + patience - time.monotonic()
+        job = _running[tmdb_id]
     if wait > 0:
         job.join(wait)
 
