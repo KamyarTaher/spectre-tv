@@ -578,7 +578,7 @@ class Session:
             finally:
                 self.probed.set()
         threading.Thread(target=probe, daemon=True).start()
-        if self.key[0] == 'tv' and core.settings.introdb:
+        if core.settings.introdb and (self.key[0] == 'tv' or not self.held):
             threading.Thread(target=self.load_segments, daemon=True).start()
         if self.key[0] == 'tv' and not self.held:
             threading.Thread(target=self.load_fillers, daemon=True).start()
@@ -592,10 +592,14 @@ class Session:
 
     def load_segments(self):
         try:
+            media_type, tmdb_id = self.key[:2]
             imdb = self.imdb_id
             if not imdb and self.key[1] < tv_library.LOCAL_ID and tv_db.get_secret('tmdb_api_key'):
                 from .tv_catalog import tmdb_get
-                imdb = tmdb_get(f'/tv/{self.key[1]}/external_ids', ttl=30 * 86400).get('imdb_id')
+                imdb = tmdb_get(f'/{media_type}/{tmdb_id}/external_ids', ttl=30 * 86400).get('imdb_id')
+            if media_type == 'movie':
+                self.remote_segments = tv_segments.introdb(imdb)
+                return
             self.remote_segments = tv_segments.introdb(imdb, *self.key[2:])
             if not self.remote_segments.get('no_outro'):
                 self.credits_length = tv_segments.credits_length(imdb, self.key[1], self.key[2])
@@ -619,7 +623,6 @@ class Session:
             known = self.fillers = tv_fillers.cached(self.key[1]) or {}
             if tv_fillers.kind(known, *self.key[2:]) == 'full':
                 self.next_story = tv_fillers.next_story(self.key, known, following=following)
-                return
             number = (known.get('numbers') or {}).get('%d:%d' % self.key[2:])
             if number and not self.closing:
                 self.filler_scenes = tv_fillers.scenes(self.key[1], *self.key[2:], number)
@@ -827,11 +830,17 @@ class Session:
                 self.remember(self.chosen)
             self.chosen = None
         if self.pos is not None:
-            merged_outro = tv_segments.merge(self.media.segments, self.remote_segments, self.media.duration).get('outro')
+            segments = tv_segments.merge(self.media.segments, self.remote_segments, self.media.duration,
+                                         self.filler_scenes, episode=self.key[0] == 'tv')
+            merged_outro = segments.get('outro')
+            pending = not self.ended and any(self.pos < scene['end'] for scene in segments.get('post_credit_scenes', ()))
             ended = self.ended or bool(self.key[0] == 'tv' and merged_outro and self.pos >= merged_outro['start'])
-            if (self.pos, self.media.duration, ended) != self.last_saved:
-                tv_library.save(self.key, self.pos, self.media.duration, ended)
-                self.last_saved = self.pos, self.media.duration, ended
+            if (self.pos, self.media.duration, ended, pending) != self.last_saved:
+                if pending:
+                    tv_library.save(self.key, self.pos, self.media.duration, pending_scene=True)
+                else:
+                    tv_library.save(self.key, self.pos, self.media.duration, ended)
+                self.last_saved = self.pos, self.media.duration, ended, pending
 
     def snapshot(self, generation=None):
         if generation is None:
@@ -989,7 +998,8 @@ class Session:
         elif self._runway_stepped_down():
             self.publish()
             self.protect()
-        segments = tv_segments.merge(m.segments, self.remote_segments, duration)
+        segments = tv_segments.merge(m.segments, self.remote_segments, duration, self.filler_scenes,
+                                     episode=self.key[0] == 'tv')
         if self.credits_length and duration and 'outro' not in segments:
             segments['outro'] = dict(start=duration - self.credits_length, end=duration, confidence=0, guess=True)
         win = m.local_window()
@@ -1307,6 +1317,8 @@ class Manager:
             session.held = False        # OK was pressed: from here on it is a viewing like any other.
             if session.key[0] == 'tv':
                 threading.Thread(target=session.load_fillers, daemon=True).start()
+            elif core.settings.introdb:
+                threading.Thread(target=session.load_segments, daemon=True).start()
             self.publish_active()
             self.protect()
         return session.snapshot()

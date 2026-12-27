@@ -3872,6 +3872,18 @@ test('leaving the player lands on Play when the button that opened it is gone', 
   assert.equal(s.document.activeElement, play);
 });
 
+test('leaving before the last credit scene keeps the resume position on the title page', () => {
+  for (const media_type of ['movie', 'tv']) {
+    const s = richSandbox({webos: true, onFetch: async () => ({ok: true, rows: []})});
+    const item = s.ui.state.currentDetail = {media_type, id: 9, title: 'Title', season_number: 1, episode_number: 2};
+    const segments = {outro: {start: 800, end: 960}, post_credit_scenes: [{start: 960, end: 995}]};
+    s.ui.player.hooks.restore({item, advancing: false, body: {season: 1, episode: 2},
+      play: {duration: 1000, segments}}, {pos: 980, ended: false});
+    assert.equal(item.played, false);
+    assert.equal(item.resume_ticks, 980e7);
+  }
+});
+
 test('a guessed marker never counts an episode as watched', () => {
   const restore = guess => {
     const s = richSandbox({webos: true, onFetch: async () => ({ok: true, rows: []})});

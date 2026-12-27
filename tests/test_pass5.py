@@ -30,6 +30,96 @@ class Fixture(unittest.TestCase):
 
 
 class Player(Fixture):
+    def test_movie_credits_use_the_movie_api_and_never_offer_a_late_intro(self):
+        data = dict(imdb_id='tt1234567', is_movie=True, media_type='movie', season=0, episode=0,
+                    intro=dict(start_sec=1650, end_sec=1700), outro=dict(start_sec=1600, end_sec=1750),
+                    post_credits=dict(start_sec=1750, end_sec=1800))
+        key = ('movie', 7, 0, 0)
+        session = streamer.Session(self.root, key, streamer.Video(), dict(imdb_id='tt1234567'))
+        with patch.object(tv_segments.requests, 'get', return_value=response(data)) as get:
+            session.load_segments()
+            session.load_segments()
+            get.assert_called_once()
+            self.assertEqual(get.call_args.kwargs['params'], dict(imdb_id='tt1234567', is_movie='true'))
+            self.assertEqual(tv_segments.introdb('tt1234567', 1, 1), {}, 'not a TV episode')
+        session.probed.set()
+        session.media.duration, session.media.play = 1800, dict(mode='A')
+        marks = session.snapshot()['play']['segments']
+        self.assertNotIn('intro', marks)
+        self.assertEqual(marks['post_credit_scenes'][0]['seek_from'], 1600)
+        self.assertEqual(tv_segments.merge({}, session.remote_segments, 1910), {}, 'another cut')
+        session.save(dict(pos=1780))
+        self.assertFalse(tv_library.progress(key)['played'])
+        session.save(dict(pos=1800, ended=True))
+        self.assertTrue(tv_library.progress(key)['played'])
+
+    def test_the_files_own_credits_can_have_several_scenes(self):
+        names = [('ED', 1700, 1730), ('Mid-Credits Scene', 1730, 1750),
+                 ('Credits', 1750, 1780), ('Scène post-générique', 1780, 1795),
+                 ('After Credits', 1781, 1799), ('Stinger', 18, 23)]
+        chapters = tv_segments.chapters([dict(tags=dict(title=n), start_time=a, end_time=b)
+                                         for n, a, b in reversed(names)], 1800)
+        other = dict(post_credits=dict(start_sec=1710, end_sec=1720))
+        for _ in range(2):
+            scenes = tv_segments.merge(chapters, other, 1800)['post_credit_scenes']
+            self.assertEqual([(s['seek_from'], s['start'], s['end']) for s in scenes],
+                             [(1700, 1730, 1750), (1750, 1780, 1799)])
+        self.assertNotIn('seek_from', chapters['post_credit_scenes'][0])
+        self.assertEqual(len(chapters['post_credit_scenes']), 3)
+
+    def test_a_marked_ending_leaves_a_tail_and_guesses_never_jump(self):
+        remote = dict(outro=dict(start_sec=1300, end_sec=1390))
+        marks = tv_segments.merge({}, remote, 1440)
+        self.assertEqual(marks['post_credit_scenes'], [dict(start=1390, end=1440, tail=True, seek_from=1300)])
+        for marker in (dict(guess=True), dict(confidence=.4)):
+            local = dict(outro=dict(start=1300, end=1390, **marker))
+            self.assertNotIn('seek_from', tv_segments.merge(local, {}, 1440)['post_credit_scenes'][0])
+        self.assertNotIn('post_credit_scenes', tv_segments.merge({}, dict(remote, no_outro=True), 1440))
+        invalid = [None, {}, dict(start_sec=0, end_sec=105), dict(start_sec=1400, end_sec='NaN')]
+        self.assertEqual(tv_segments.merge({}, dict(post_credits=invalid), 1440), {})
+
+    def test_anime_credits_align_by_both_boundaries_and_runtime(self):
+        remote = dict(outro=dict(start_sec=1291, end_sec=1381))
+        after = dict(duration=1439, ending=dict(start=1300, end=1390, scene_end=1410, preview_start=1410))
+        marks = tv_segments.merge({}, remote, 1430, after, episode=True)
+        self.assertEqual(marks['preview']['start'], 1401)
+        scene = marks['post_credit_scenes'][0]
+        self.assertEqual((scene['seek_from'], scene['start'], scene['end']), (1291, 1381, 1401))
+        local = dict(post_credit_scenes=[dict(start=1381, end=1400)])
+        combined = tv_segments.merge(local, remote, 1430, after, episode=True)
+        self.assertEqual((combined['post_credits']['end'], combined['preview']['start']), (1400, 1401))
+        local['post_credit_scenes'][0]['end'] = 1410
+        self.assertNotIn('preview', tv_segments.merge(local, remote, 1430, after, episode=True))
+        key = ('tv', 7, 1, 2)
+        s = streamer.Session(self.root, key, streamer.Video(), {})
+        s.media.duration, s.media.play = 1430, dict(mode='A')
+        s.remote_segments, s.filler_scenes = remote, after
+        s.save(dict(pos=1390))
+        self.assertEqual(tv_library.playback(tv_library.progress(key))['resume_ticks'], 1390 * tv_library.TICKS)
+        s.save(dict(pos=1403))
+        self.assertTrue(tv_library.progress(key)['played'])
+        self.assertEqual(set(tv_segments.merge({}, remote, 1440, after, episode=True)), {'outro'}, 'different cut')
+        preview = dict(duration=1439, ending=dict(start=1300, end=1390, preview_start=1390))
+        marks = tv_segments.merge({}, remote, 1430, preview, episode=True)
+        self.assertNotIn('post_credits', marks)
+        self.assertEqual(marks['preview']['start'], 1381)
+        mixed = dict(duration=1439, ending=dict(start=1300, end=1439, mixed=True))
+        self.assertNotIn('seek_from', tv_segments.merge({}, remote, 1430, mixed, episode=True)['post_credits'])
+
+    def test_previews_are_not_post_credit_scenes(self):
+        for name in ('Ed Meets Max', 'A sneak preview of the city', 'Aperçu du quartier'):
+            self.assertFalse(tv_segments.chapters([dict(tags=dict(title=name), start_time=1380, end_time=1410)], 1410))
+        for name in ('Next Episode Preview', 'Dans le prochain épisode', '次回予告'):
+            rows = [dict(tags=dict(title='ED'), start_time=1290, end_time=1380),
+                    dict(tags=dict(title=name), start_time=1380, end_time=1410)]
+            local = tv_segments.chapters(rows, 1410)
+            episode = tv_segments.merge(local, {}, 1410, episode=True)
+            self.assertEqual(set(episode), {'outro', 'preview'})
+            self.assertEqual(episode['preview']['start'], 1380)
+            self.assertNotIn('preview', tv_segments.merge(local, {}, 1410))
+        self.assertEqual(set(tv_segments.merge({}, dict(outro=dict(start_sec=1290, end_sec=1380)),
+                                               1410, episode=True)), {'outro'}, 'no offer for an unlabelled tail')
+
     def test_halfway_requires_complete_or_five_minutes_of_lead(self):
         key = ('tv', 7, 1, 1)
         s = streamer.Session(self.root, key, streamer.Video(), {})

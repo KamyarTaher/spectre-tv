@@ -204,6 +204,20 @@ class Episodes(Fixture):
 
 
 class Scenes(Fixture):
+    def test_a_scene_after_credits_is_different_from_a_preview(self):
+        stamps = [(1300, 'Credits'), (1390, 'Canon'), (1410, 'Preview')]
+        self.assertEqual(tv_fillers.ending(stamps, 1440), dict(start=1300, end=1390, scene_end=1410, preview_start=1410))
+        self.assertEqual(tv_fillers.ending(stamps[::2], 1440), dict(start=1300, end=1410, preview_start=1410))
+        self.assertIsNone(tv_fillers.ending([(1400, 'Preview'), (1410, 'Canon')], 1440))
+        self.assertIsNone(tv_fillers.ending([(1300, 'Credits'), (1390, 'Unknown')], 1440))
+        self.assertTrue(tv_fillers.ending([(1300, 'Mixed Credits')], 1440)['mixed'])
+        self.MARKS = stamps
+        self.posted = []
+        with patch.object(tv_fillers.requests, 'post', self.post):
+            data = tv_fillers.scenes(7, 1, 1, 1)
+        self.assertEqual(data['scenes'], [])
+        self.assertEqual(data['ending']['scene_end'], 1410)
+
     MARKS = [(0, 'Branding'), (15, 'Intro'), (105, 'Canon'), (200, 'Filler'), (300, 'Transition'), (310, 'Filler'),
              (500, 'Canon'), (900, 'Filler'), (910, 'Canon'), (1000, 'Filler'), (1300, 'Credits'), (1390, 'Filler')]
 

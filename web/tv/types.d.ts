@@ -116,6 +116,9 @@ interface SpectreSegments {
   intro?: SpectreSegment;
   outro?: SpectreSegment;
   post_credits?: SpectreSegment;
+  preview?: SpectreSegment;
+  /** Only a known credits interval supplies a seek_from. A tail is unclassified footage. */
+  post_credit_scenes?: (SpectreSegment & {seek_from?: number; tail?: boolean})[];
   /** Scenes of an anime that the original story does not have. */
   fillers?: SpectreSegment[];
 }

@@ -214,8 +214,37 @@ def _ask(query, **variables):
     return found
 
 
+def ending(marks, duration):
+    """A story after the credits, a preview only, or story mixed into the credits themselves."""
+    ordered = sorted(marks)
+    preview = next((at for at, name in reversed(ordered) if name == 'Preview'), None)
+    if preview is not None and (not duration / 2 < preview < duration - 1 or
+                                any(t > preview and kind != 'Branding' for t, kind in ordered)):
+        preview = None
+    for i, (at, name) in enumerate(ordered):
+        if name not in ('Credits', 'New Credits', 'Mixed Credits') or not duration / 2 < at < duration:
+            continue
+        if name == 'Mixed Credits':
+            return dict(start=at, end=duration, mixed=True, preview_start=preview)
+        if i + 1 == len(ordered):
+            return None
+        back, kind = ordered[i + 1]
+        if not at + 1 < back < duration - 1:
+            return None
+        if kind == 'Preview' and preview == back:
+            return dict(start=at, end=back, preview_start=back)
+        if kind in ('Canon', 'Must Watch'):
+            # Keep later story too, even if there is a second break before it.
+            stop = preview or duration
+            if back + 1 < stop <= duration:
+                return dict(start=at, end=back, scene_end=stop, preview_start=preview)
+        return None
+    if preview is not None:
+        return dict(preview_start=preview)
+
+
 def _marked(name):
-    """[[title, running number, length, scenes], ...] of every episode with filler scenes, in the series of that name."""
+    """One Anime Skip query for both filler and the return of the story after the credits."""
     found = []
     shows = _ask('query($s:String!){searchShows(search:$s,limit:10){id name}}', s=name)
     for show in [s for s in shows if plain(s['name']) == plain(name)][:3]:
@@ -231,8 +260,9 @@ def _marked(name):
             if not isinstance(length, (int, float)) or not math.isfinite(length) or length <= 0:
                 continue
             marked = runs(marks, length)
-            if marked and title and not re.fullmatch(r'episode \d+', title):
-                found.append([title, e.get('absoluteNumber') or e.get('number'), length, marked])
+            after = ending(marks, length)
+            if (marked or after) and title and not re.fullmatch(r'episode \d+', title):
+                found.append([title, e.get('absoluteNumber') or e.get('number'), length, marked, after])
     return found
 
 
@@ -240,7 +270,7 @@ def scenes(tmdb_id, season, episode, number):
     """The marked filler scenes of an episode and the length they were marked on. Its running number and its title
     must both be right: the two parts of a story have almost the same title, a remake has the same numbers."""
     from .tv_catalog import tmdb_get
-    store = f'fillers:scenes:{tmdb_id}'
+    store = f'fillers:scenes:v3:{tmdb_id}'
     known = tv_db.cache_get('tmdb_cache', store)
     if known is None:
         with core.lock('filler-scenes'):
@@ -254,13 +284,18 @@ def scenes(tmdb_id, season, episode, number):
                     log.info('No filler scenes tv=%s: %s', tmdb_id, type(exc).__name__)
                     known = tv_db.cache_get('tmdb_cache', store, allow_stale=True) or []
                     tv_db.cache_set('tmdb_cache', store, known, RETRY)
-    known = [k for k in known if k[1] == str(number)]
+    known = [k for k in known if str(k[1]) == str(number)]
     if not known:
         return None
     listed = tmdb_get(f'/tv/{tmdb_id}/season/{season}', {'language': 'en-US'}, ttl=WEEK).get('episodes') or []
     title = plain(next((e.get('name') for e in listed if e.get('episode_number') == episode), ''))
     score, found = max(((difflib.SequenceMatcher(None, k[0], title).ratio(), k) for k in known), key=lambda pair: pair[0])
-    return dict(duration=found[2], scenes=found[3]) if score >= .8 else None
+    if score < .8:
+        return None
+    result = dict(duration=found[2], scenes=found[3])
+    if len(found) > 4 and found[4]:
+        result['ending'] = found[4]
+    return result
 
 
 def fitting(marked, duration):

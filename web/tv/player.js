@@ -16,6 +16,7 @@ window.createSpectrePlayer = function (ui) {
     elPrepTitle = $('p-prep-title'), elPrepEp = $('p-prep-ep'), elPrepBack = $('p-prep-back'),
     elTitle = $('p-title'), elEpisode = $('p-episode'), elScrub = $('p-scrub');
   const countdownBar = elCountdown && elCountdown.querySelector ? elCountdown.querySelector('i') : null;
+  const elPlayNextLabel = $('p-play-next-label');
   const base = '/api/tv/stream/';
   const webos = !!window.webOSSystem || /Web0S|webOS/i.test(navigator.userAgent);
   const android = window.spectreAndroid;
@@ -593,6 +594,31 @@ window.createSpectrePlayer = function (ui) {
       }, 4000);
     }
   }
+  // timeupdate can be a quarter second late. Recheck the video clock at the cut, even if the controls are open.
+  function skipPreview(s, pos) {
+    const preview = s.play.segments?.preview;
+    if (!preview || s.body.media_type !== 'tv' || !s.started || s.loading || s.switching || s.failed ||
+        video.paused || video.seeking || s.seekingTo != null || pos >= preview.end || pos < preview.start - 2) return false;
+    if (pos < preview.start - .12) {
+      if (!s.previewTimer) {
+        s.previewTimer = setTimeout(() => {
+          s.previewTimer = null;
+          if (session === s) draw();
+        }, Math.max(40, (preview.start - pos - .1) * 1000 / (video.playbackRate || 1)));
+      }
+      return false;
+    }
+    if (preview.end < s.play.duration - 1) {
+      // A chapter after the preview may still be part of the story.
+      s.skippedTo = preview.end;
+      performSeek(preview.end, true);
+    } else if (s.play.next && !s.cancelNext && autoAdvances < 3) {
+      next(true);
+    } else {
+      close(true);
+    }
+    return true;
+  }
   function draw() {
     const s = session;
     if (!s || !s.play || (s.loading && !s.seekWaitSince)) return;
@@ -602,6 +628,7 @@ window.createSpectrePlayer = function (ui) {
         Math.abs(video.currentTime + s.play.t0 - s.seekingTo) < 1) s.seekingTo = null;
     const duration = s.play.duration;
     const pos = current(s);
+    if (skipPreview(s, pos)) return;
     publishPosition(s);
     if (s.lastPos != null && Math.abs(pos - s.lastPos) > 0.1) {
       clearTimeout(stallTimer);
@@ -698,6 +725,12 @@ window.createSpectrePlayer = function (ui) {
   function skipEnd(s, marker) {
     return Math.min(marker.end, seekLimit(s, marker.end, 5));
   }
+  function creditScenes(segments) {
+    if (segments?.post_credit_scenes) return segments.post_credit_scenes;
+    // A server that reports a single scene can still protect it from autoplay.
+    if (!segments?.post_credits) return [];
+    return [{...segments.post_credits, seek_from: segments.outro?.start}];
+  }
   function markers(s) {
     const pill = elSkip, card = elCountdown;
     if (!s.started || s.loading || !s.play || s.scrub != null || s.seekingTo != null ||
@@ -717,8 +750,14 @@ window.createSpectrePlayer = function (ui) {
     const marked = !!segments.outro && !segments.outro.guess;
     const credits = segments.outro ? segments.outro.start
       : Math.max(0, s.play.duration - (s.body.media_type === 'movie' ? 60 : 10));
-    const outro = !kind && pos >= credits && (!segments.post_credits || pos < segments.post_credits.start);
-    if (!outro) {
+    const scenes = creditScenes(segments);
+    const pending = scenes.find(m => pos < m.end);
+    const inCredits = !kind && pos >= credits;
+    const outro = inCredits && !pending;
+    // Wait for the entire jump to be possible. A short buffer must never turn into a partial skip.
+    const jump = inCredits && marked && pending && pos >= pending.seek_from && pos < pending.start - 1 &&
+      pending.start <= seekLimit(s, pending.start, 5) ? pending : null;
+    if (!inCredits) {
       s.countFrom = null;
       s.cancelNext = false;
     }
@@ -726,7 +765,7 @@ window.createSpectrePlayer = function (ui) {
     // A filler scene can last ten minutes: the button takes OK for its first half minute, then stays with the controls.
     const scene = (segments.fillers || []).find(m => pos >= m.start && pos <= m.end - 1 && skipEnd(s, m) > pos);
     const whole = s.play.filler === 'full' && !!s.play.next_story;
-    const filler = whole ? 'episode' : scene && !outro ? scene.start : null;
+    const filler = whole ? 'episode' : scene && !inCredits ? scene.start : null;
     s.fillerScene = whole || filler == null ? null : scene;
     showFiller(filler == null ? '' : whole ? 'Skip filler' : 'Skip filler scene');
     // Half a minute in all for each: whoever lets it pass, resumes later or goes back gets OK as pause again.
@@ -734,7 +773,7 @@ window.createSpectrePlayer = function (ui) {
     if (s.fillerAt && s.fillerAt.key === filler) {
       spent.set(filler, (spent.get(filler) || 0) + Math.abs(pos - s.fillerAt.pos));
     }
-    const offered = !kind && !outro && filler != null && (spent.get(filler) || 0) < 30 && (!whole || pos < 300);
+    const offered = !kind && !inCredits && filler != null && (spent.get(filler) || 0) < 30 && (!whole || pos < 300);
     s.fillerAt = offered ? {key: filler, pos} : null;
     if (offered && !whole) s.skip = s.fillerScene;
     if (s.skip) aim(skipEnd(s, s.skip), true);
@@ -749,13 +788,18 @@ window.createSpectrePlayer = function (ui) {
       }
     }
     const target = s.play.next;
-    if (!outro || !target || s.cancelNext) {
+    if ((!jump && (!outro || !target)) || s.cancelNext) {
+      if (!card.hidden && (document.activeElement === elPlayNext || document.activeElement === elStay)) {
+        video.focus({preventScroll: true});
+      }
       card.hidden = true;
       root.classList.remove('countdown-on');
       return;
     }
-    if (card.hidden) {
+    if (card.hidden || s.creditDest !== jump?.start) {
       card.hidden = false;
+      s.creditDest = jump?.start;
+      setText(elPlayNextLabel, !jump ? 'Next episode' : jump.tail ? 'Watch the rest' : 'Watch scene');
       s.countFrom = pos;
       s.cardHeld = false;
       root.classList.add('countdown-on');
@@ -768,6 +812,19 @@ window.createSpectrePlayer = function (ui) {
       if (document.activeElement !== elStay) elPlayNext.focus({preventScroll: true});
     }
     const bar = countdownBar || (card.querySelector && card.querySelector('i'));
+    if (jump) {
+      if (s.countFrom == null || pos < s.countFrom) s.countFrom = pos;
+      const wait = Math.min(5, jump.start - s.countFrom);
+      const remaining = Math.max(0, wait - (pos - s.countFrom));
+      const count = scenes.length > 1 ? ' ' + (scenes.indexOf(jump) + 1) + '/' + scenes.length : '';
+      setText(elUp, 'After the credits' + count + ' · in ' + Math.ceil(remaining) + ' s');
+      setText(elNextTitle, jump.tail ? 'Playback resumes at ' + time(jump.start) : 'Post-credits scene');
+      elReady.hidden = true;
+      if (bar) bar.style.transform = 'scaleX(' + (1 - remaining / wait) + ')';
+      aim(jump.start, true);
+      if (!remaining && !video.paused && !video.seeking) acceptCountdown();
+      return;
+    }
     if (autoAdvances >= 3) {
       setText(elUp, 'Still watching?');
       setText(elNextTitle, number(target) + (target.name ? ' · ' + target.name : ''));
@@ -784,6 +841,17 @@ window.createSpectrePlayer = function (ui) {
     elReady.hidden = !target.ready;
     if (bar) bar.style.transform = 'scaleX(' + (1 - remaining / wait) + ')';
     if (marked && !remaining && !video.paused && !video.seeking) next(true);   // Otherwise 'ended' does it.
+  }
+  function acceptCountdown() {
+    const s = session;
+    if (!s?.play || elCountdown.hidden) return;
+    const dest = s.creditDest;
+    if (dest == null) return next(false);
+    if (dest <= current(s) || dest > seekLimit(s, dest, 5)) return;
+    hideMarkers();
+    video.focus({preventScroll: true});
+    s.skippedTo = dest;
+    performSeek(dest, true);
   }
   function stay() {
     if (!session) return;
@@ -891,6 +959,7 @@ window.createSpectrePlayer = function (ui) {
     const pos = s.play && (ended ? s.play.duration : s.failed ? s.failedAt : current(s));
     if (s.started && s.play && finite(pos)) payload.pos = pos;
     clearInterval(tickTimer);
+    clearTimeout(s.previewTimer);
     clearTimeout(s.poll);
     cancelSelection(s);
     s.statusErrors = 0;
@@ -1616,7 +1685,7 @@ window.createSpectrePlayer = function (ui) {
   }
   // Once the title has started, a jump asked while the stream comes back counts too: it starts over from there.
   const seekable = s => s.initialized || s.seekWaitSince || (s.started && !s.loading);
-  function performSeek(dest = null) {
+  function performSeek(dest = null, exact = false) {
     const s = session;
     if (!s) return;
     if (dest == null) {
@@ -1627,7 +1696,7 @@ window.createSpectrePlayer = function (ui) {
     if (!s.play || !seekable(s) || !finite(dest)) return;
     if (Math.abs(dest - current(s)) > .2) {
       if (s.seekWaitSince) return select(s.seekLane, s.seekAudio, dest);
-      if (s.play.mode === 'A') dest = indexed(s, dest);
+      if (!exact && s.play.mode === 'A') dest = indexed(s, dest);
       const local = dest - s.play.t0;
       if (!s.initialized || !canSeekLocally(s.play, local, s)) return select(s.play.mode, s.play.audio_sel, dest);
       s.seekingTo = dest;
@@ -1637,7 +1706,7 @@ window.createSpectrePlayer = function (ui) {
       catch (_) { return select(s.play.mode, s.play.audio_sel, dest); }
       draw();
     }
-    osd();
+    if (!exact) osd();
   }
   function seekAbsolute(dest) {
     const s = session;
@@ -2033,7 +2102,7 @@ window.createSpectrePlayer = function (ui) {
     if (!elCountdown.hidden) {
       if (back) return stay();
       const held = s.cardHeld || document.activeElement === elPlayNext || document.activeElement === elStay;
-      if (held && k === 13) return document.activeElement === elStay ? stay() : next(false);
+      if (held && k === 13) return document.activeElement === elStay ? stay() : acceptCountdown();
       if (held ? [37, 38, 39, 40].includes(k) : !s.osdNav && [38, 40].includes(k)) {
         return (held && [39, 40].includes(k) ? elStay : elPlayNext).focus({preventScroll: true});
       }
@@ -2268,7 +2337,8 @@ window.createSpectrePlayer = function (ui) {
     const s = session;
     if (!s.play) return;
     // The stream can stop long before the film does: carry on from there, the title is not finished.
-    if (elCountdown.hidden && current(s) < s.play.duration * 0.9) return recover();
+    if ((elCountdown.hidden && current(s) < s.play.duration * 0.9) ||
+        creditScenes(s.play.segments).some(m => current(s) < m.end - 2)) return recover();
     if (s.play.next && !s.cancelNext && autoAdvances < 3) return next(true);
     close(true);
   });
@@ -2340,7 +2410,8 @@ window.createSpectrePlayer = function (ui) {
   elToggle.onclick = () => { autoAdvances = 0; toggle(); };
   elForward.onclick = () => { autoAdvances = 0; scrub(10, false, null, television ? 600 : 180); };
   elRewind.onclick = () => { autoAdvances = 0; scrub(-10, false, null, television ? 600 : 180); };
-  elNext.onclick = elPlayNext.onclick = () => next(false);
+  elNext.onclick = () => next(false);
+  elPlayNext.onclick = () => { autoAdvances = 0; acceptCountdown(); };
   elFiller.onclick = () => { autoAdvances = 0; skipFiller(); };
   elStay.onclick = () => { autoAdvances = 0; stay(); };
   elSkip.onclick = () => { autoAdvances = 0; skipMarker(); };

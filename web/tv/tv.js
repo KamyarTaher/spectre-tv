@@ -2519,8 +2519,9 @@
         touched.set(mediaKey(item), item);
         const pct = 100 * payload.pos / session.play.duration;
         const length = session.play.duration, tv = item.media_type === 'tv', outro = session.play.segments?.outro;
-        const played = payload.ended || pct >= (tv ? 90 : 92) ||
-          (tv && ((outro && !outro.guess && payload.pos >= outro.start) || (length >= 1200 && length - payload.pos <= 150)));
+        const pending = session.play.segments?.post_credit_scenes?.some(scene => payload.pos < scene.end);
+        const played = payload.ended || (!pending && (pct >= (tv ? 90 : 92) ||
+          (tv && ((outro && !outro.guess && payload.pos >= outro.start) || (length >= 1200 && length - payload.pos <= 150)))));
         const remainingMin = played ? 0 : Math.max(0, Math.ceil((session.play.duration - payload.pos) / 60));
         const fields = {played, played_pct: pct, resume_ticks: played ? 0 : Math.round(payload.pos*1e7), remaining_min: remainingMin};
         // Seen to the end, it is not the next one any more.

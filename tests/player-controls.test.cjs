@@ -205,6 +205,152 @@ test('each filler scene of a half filler can be skipped, one after the other', a
   assert.equal(f.video.currentTime, 1200);
 });
 
+const twoScenes = {outro: {start: 1600, end: 1800}, post_credit_scenes: [
+  {seek_from: 1600, start: 1660, end: 1690}, {seek_from: 1690, start: 1740, end: 1770},
+]};
+
+test('credits lead to each scene and only then to the next episode', async () => {
+  const f = await playerFixture({segments: twoScenes, next: {season: 2, episode: 4}});
+  const card = f.element('p-countdown'), title = f.element('p-next-title');
+  f.at(1600);
+  assert.match(f.element('p-up').textContent, /1\/2.*5 s/);
+  assert.equal(title.textContent, 'Post-credits scene');
+  assert.equal(f.document.activeElement, f.element('p-play-next'));
+  f.at(1604.99);
+  assert.equal(f.video.currentTime, 1604.99);
+  f.at(1605);
+  assert.equal(f.video.currentTime, 1660);
+  assert(card.hidden);
+  f.video.dispatch('seeked');
+  f.at(1675);
+  assert(card.hidden);
+  f.at(1690);
+  assert.match(f.element('p-up').textContent, /2\/2/);
+  f.key(13);
+  assert.equal(f.video.currentTime, 1740);
+  f.video.dispatch('seeked');
+  f.at(1769.9);
+  assert(card.hidden);
+  assert.equal(f.requests.length, 1);
+  f.at(1770);
+  assert.equal(f.element('p-play-next-label').textContent, 'Next episode');
+  f.at(1779.9);
+  assert.equal(f.requests.length, 1);
+  f.at(1780);
+  assert.equal(f.requests[1].body.episode, 4);
+});
+
+test('a movie offers the scene instead of Finish, even without a next episode', async () => {
+  const f = await playerFixture({type: 'movie', segments: twoScenes});
+  f.at(1600);
+  assert(f.element('p-skip').hidden);
+  f.element('p-play-next').onclick();
+  assert.equal(f.video.currentTime, 1660);
+  f.video.dispatch('seeked');
+  f.at(1690);
+  f.at(1695);
+  assert.equal(f.video.currentTime, 1740);
+  f.video.dispatch('seeked');
+  f.at(1755);
+  assert(f.element('p-skip').hidden);
+  f.at(1770);
+  assert(!f.element('p-skip').hidden);
+  assert(f.player.active);
+});
+
+test('stay and Back keep all of the credits, and a partial buffer cannot trigger a shorter jump', async () => {
+  for (const cancel of [f => f.key(461), f => { f.key(40); f.key(13); }]) {
+    const f = await playerFixture({segments: twoScenes, next: {season: 1, episode: 2}});
+    f.at(1600);
+    cancel(f);
+    for (const t of [1606, 1680, 1690, 1742, 1790]) {
+      f.at(t);
+      assert.equal(f.video.currentTime, t);
+      assert(f.element('p-countdown').hidden);
+    }
+    assert.equal(f.requests.length, 1);
+  }
+  const short = await playerFixture({segments: twoScenes, extent: 1630, next: {season: 1, episode: 2}});
+  short.at(1600);
+  short.at(1612);
+  assert(short.element('p-countdown').hidden);
+  assert.equal(short.requests.length, 1);
+  const paused = await playerFixture({segments: twoScenes});
+  paused.at(1600);
+  paused.video.paused = true;
+  paused.at(1605);
+  assert.equal(paused.video.currentTime, 1605);
+});
+
+test('a late scene replaces an existing countdown and protects the ending even after a stream interruption', async () => {
+  const f = await playerFixture({segments: {outro: twoScenes.outro}, next: {season: 1, episode: 3}});
+  f.at(1600);
+  await f.beat({segments: twoScenes});
+  f.at(1609);
+  f.at(1610);
+  assert.equal(f.video.currentTime, 1610);
+  f.at(1614);
+  assert.equal(f.video.currentTime, 1660);
+  f.video.dispatch('seeked');
+  f.at(1752);
+  f.video.dispatch('ended');
+  assert.equal(f.requests.at(-1).body.pos, 1752);
+  assert(f.requests.at(-1).url.endsWith('select'));
+});
+
+test('a scene plays up to the preview, then the next episode opens without playing the preview', async () => {
+  const segments = {...twoScenes, preview: {start: 1770, end: 1800}};
+  const f = await playerFixture({segments, next: {season: 1, episode: 2}});
+  f.at(1768);
+  assert(f.element('p-countdown').hidden);
+  f.at(1769.7);
+  assert.equal(f.requests.length, 1);
+  f.video.currentTime = 1769.91;
+  f.timers.find(t => t.delay === 1900).fn();
+  assert.equal(f.requests[1].body.episode, 2);
+  assert.equal(f.requests[1].body.close_prev.ended, true);
+  const last = await playerFixture({segments});
+  last.at(1770);
+  assert(!last.player.active, 'no episode follows, so return to the title');
+  const stay = await playerFixture({segments, next: {season: 1, episode: 2}});
+  stay.at(1600);
+  stay.key(461);
+  stay.at(1770);
+  assert(!stay.player.active, 'staying through the credits still stops before spoilers');
+});
+
+test('a preview timer follows the video clock, and a scene after a preview is preserved', async () => {
+  const f = await playerFixture({segments: {preview: {start: 1700, end: 1720}}});
+  f.at(1698);
+  f.video.paused = true;
+  f.video.currentTime = 1699.95;
+  f.timers.find(t => t.delay === 1900).fn();
+  assert.equal(f.video.currentTime, 1699.95);
+  f.video.paused = false;
+  f.at(1700);
+  assert.equal(f.video.currentTime, 1720);
+  assert(f.player.active);
+});
+
+test('an unknown tail only skips marked credits, never guessed credits or the rest of the story', async () => {
+  const next = {season: 1, episode: 2};
+  const tail = {start: 1730, end: 1800, tail: true, seek_from: 1650};
+  for (const guess of [true, false]) {
+    const f = await playerFixture({segments: {outro: {start: 1650, end: 1730, guess}, post_credit_scenes: [tail]}, next});
+    f.at(1650);
+    if (!guess) assert.equal(f.element('p-play-next-label').textContent, 'Watch the rest');
+    f.at(1655);
+    assert.equal(f.video.currentTime, guess ? 1655 : 1730);
+    f.video.dispatch('seeked');
+    f.at(1770);
+    assert(f.element('p-countdown').hidden);
+    assert.equal(f.requests.length, 1);
+    f.at(1800);
+    f.video.dispatch('ended');
+    assert.equal(f.requests[1].body.episode, 2);
+  }
+});
+
 test('the card at the end says that the next episode is filler', async () => {
   const f = await playerFixture({segments: {outro: {start: 1690, end: 1800}}, next: {season: 1, episode: 2, filler: 'full'}});
   f.at(1690);

@@ -301,12 +301,12 @@ def glanced(pos, duration):
     return pos < (min(limit, duration * .05) if duration else limit)
 
 
-def save(key, pos, duration, ended=False):
+def save(key, pos, duration, ended=False, *, pending_scene=False):
     if duration <= 0:
         return
     pos = min(max(0, pos), duration)
     pct = 100 * pos / duration
-    watched = (ended or pct >= (90 if key[0] == 'tv' else 92)
+    watched = not pending_scene and (ended or pct >= (90 if key[0] == 'tv' else 92)
                or (key[0] == 'tv' and duration >= 1200 and duration - pos <= 150))
     with tv_db.tv_db() as c:
         if not watched and glanced(pos * TICKS, duration * TICKS):

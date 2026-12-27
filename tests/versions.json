@@ -24,8 +24,8 @@
   "sha": "eb9d4fa98fd39489"
  },
  "/tv/player.js": {
-  "v": "87",
-  "sha": "987efdc1fd836b92"
+  "v": "89",
+  "sha": "f2dae2ac1b0ad510"
  },
  "/tv/spotlights/runtime.js": {
   "v": "63",
@@ -40,7 +40,7 @@
   "sha": "73a299784a751e94"
  },
  "/tv/tv.js": {
-  "v": "102",
-  "sha": "18a3ebe436ec47ed"
+  "v": "103",
+  "sha": "187a73148f1f1409"
  }
 }

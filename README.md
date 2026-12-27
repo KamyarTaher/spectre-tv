@@ -92,11 +92,21 @@ Each integration can be turned off independently. Restart the server after chang
 
 - **Folders** are the default source. Set `SPECTRE_LOCAL=0` to disable them. The [source interface](server/sources/base.py) lets another source supply the same movie and episode information.
 - **TMDB** uses title and year for matching and receives search terms and title IDs when configured. Matches run in the background. Set `SPECTRE_TMDB=0` to disable it even with a saved key. This product uses the TMDB API but is not endorsed or certified by TMDB.
-- **IntroDB** can fill missing chapter markers using the show’s IMDb ID, season and episode. Set `SPECTRE_INTRODB=0` to rely on chapters in the file.
+- **IntroDB** can fill missing chapter markers using a movie’s IMDb ID or a show’s IMDb ID, season and episode. Set `SPECTRE_INTRODB=0` to disable this lookup.
 - **Anime Filler List** and **Anime Skip** mark filler: a label on the episodes of an anime, a button to the next episode of the story, and one to skip a filler scene that viewers have marked. Few episodes have marked scenes. Only the title of the show is sent. Set `SPECTRE_FILLERS=0` to turn both off.
 - **Trailers** use yt-dlp and FFmpeg. Install with `python -m pip install -U yt-dlp` in the same environment. The Docker image includes it. Availability depends on YouTube and your region. Set `SPECTRE_TRAILERS=0` to disable trailer lookup and serving.
 - **spectre-lt** can play a video while it arrives. It is off unless you set `SPECTRE_TORRENTS_DIR`. See [Watch while it downloads](#watch-while-it-downloads).
 - **Your own source** adds videos from anywhere else. See [Write your own module](#write-your-own-module).
+
+### Scenes during and after the credits
+
+File chapters take priority. Anime Skip can also distinguish a return to the story from a preview when the timings match.
+During marked credits, press OK to jump to the next scene or let five seconds of playback pass.
+Back or **Watch credits** cancels the jump. The player offers each marked scene before the next episode.
+For a movie with only an end-of-credits marker, **Watch the rest** plays everything after that point.
+For an episode, the player offers identified scenes only and skips marked next-episode previews.
+At a final preview, playback advances to the next episode or returns to the title if there is no next episode or autoplay was cancelled.
+Leaving before the last scene preserves your resume position. Unmarked previews can still play. Coverage depends on the title and the cut.
 
 ## Watch while it downloads
 
