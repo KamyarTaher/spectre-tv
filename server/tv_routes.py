@@ -148,6 +148,8 @@ def tv_detail(media_type, tmdb_id):
     try:
         tmdb_id = tv_library.current_id(media_type, tmdb_id)
         data = tv_catalog.get_details(media_type, tmdb_id)
+        if media_type == 'movie':
+            data['cuts'] = tv_library.film_cuts(tmdb_id)
         try:
             event = tv_catalog.detail_spotlight(media_type, tmdb_id, item=data)
             return jsonify(ok=True, item=data, **event)

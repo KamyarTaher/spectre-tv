@@ -11,7 +11,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import core, tv_db
+from . import core, tv_cuts, tv_db
 from .config import LANGUAGE
 from .sources.base import file_identity
 
@@ -237,15 +237,77 @@ def titles(adapter):
             for source, entry, _, tid in _entries.values() if source is adapter}
 
 
-def _files(key):
+def _cut(source_key):
+    """The cut a film file holds, by its name or its folder."""
+    path = Path(source_key)
+    return tv_cuts.of(path.stem, path.parent.name)
+
+
+def watched_cut(key):
+    """The cut this film was last watched in, None when it never was."""
+    return tv_db.kv_get(f'cut:{key[1]}') if key[0] == 'movie' else None
+
+
+def going_on(key):
+    """The cut of a film left in the middle, None when there is nothing to resume."""
+    return watched_cut(key) if key[0] == 'movie' and playback(progress(key))['resume_ticks'] else None
+
+
+def _files(key, cut=None):
+    """Every file of a title, or of this cut of a film. The one to open first: the cut it was watched in, then the largest."""
     with tv_db.tv_db() as c:
-        files = c.execute("""SELECT file_path FROM tv_library WHERE media_type=? AND tmdb_id=?
-                             AND season=? AND episode=? ORDER BY file_path LIKE 'optional:%', size DESC""", key).fetchall()
-    return [row['file_path'] for row in files]
+        files = [row['file_path'] for row in c.execute(
+            """SELECT file_path FROM tv_library WHERE media_type=? AND tmdb_id=?
+               AND season=? AND episode=? ORDER BY file_path LIKE 'optional:%', size DESC""", key)]
+    if key[0] != 'movie':
+        return files
+    if cut:
+        meant = tv_cuts.meant(cut, map(_cut, files))
+        return [f for f in files if _cut(f) in meant]
+    files = [f for f in files if _cut(f) != tv_cuts.BONUS] or files      # Extras are not the film.
+    watched = watched_cut(key) if len(files) > 1 else None
+    if watched:
+        files.sort(key=lambda f: (_cut(f) != watched, not tv_cuts.same(_cut(f), watched)))
+    return files
 
 
-def lookup(key):
+def film_cuts(tmdb_id):
+    """The cuts of a film to choose between on its page, [] when there is only one."""
+    key = ('movie', int(tmdb_id), 0, 0)
+    ready, growing = [], []
     for source_key in _files(key):
+        pair = _entries.get(source_key)
+        if pair:
+            (ready if pair[1].progress >= 1 else growing).append(_cut(source_key))
+    return tv_cuts.choices(ready, growing, (watched_cut(key),), going_on=going_on(key))
+
+
+def source_cut(key, path=None, cut=None):
+    """The cut of the film about to play, None for an episode."""
+    if key[0] != 'movie':
+        return None
+    if path:
+        for source_key in _files(key):
+            try:
+                if resolve(source_key) == path:
+                    return _cut(source_key)
+            except (ValueError, OSError):
+                continue
+    return next(map(_cut, _files(key, cut)), tv_cuts.CINEMA)
+
+
+def same_moment(saved, key, cut):
+    """Where to go on in this cut, in seconds, when the film was left in another. Scenes were added all along, so a
+    shorter one is entered in proportion, and a minute early: seeing a little again is better than missing some."""
+    pos, watched = playback(saved)['resume_ticks'] / TICKS, watched_cut(key)
+    if not pos or not watched or tv_cuts.same(cut, watched):
+        return pos
+    runtime = _listed_runtime(key) if cut == tv_cuts.CINEMA else 0        # The runtime TMDB gives is that of cinemas.
+    return max(0, pos * min(1, (runtime or float('inf')) / (saved['runtime_ticks'] / TICKS)) - 60)
+
+
+def lookup(key, cut=None):
+    for source_key in _files(key, cut):
         try:
             return resolve(source_key)
         except (ValueError, OSError):
@@ -257,14 +319,14 @@ def growing_entry(source_key):
     return pair and pair[1].progress < 1
 
 
-def playable(key):
-    return lookup(key) or any(growing_entry(k) for k in _files(key))
+def playable(key, cut=None):
+    return lookup(key, cut) or any(growing_entry(k) for k in _files(key, cut))
 
 
-def open_video(key):
-    if path := lookup(key):
+def open_video(key, cut=None):
+    if path := lookup(key, cut):
         return path
-    for source_key in _files(key):
+    for source_key in _files(key, cut):
         pair = _entries.get(source_key)
         if pair and pair[1].progress < 1:
             adapter, entry, _, _ = pair
@@ -280,9 +342,10 @@ def progress(key):
 
 def known_runtime(key):
     """Seconds, from an earlier viewing or from TMDB data already here, 0 when neither tells. Not from the file."""
-    ticks = progress(key).get('runtime_ticks')
-    if ticks:
-        return ticks / TICKS
+    return (progress(key).get('runtime_ticks') or 0) / TICKS or _listed_runtime(key)
+
+
+def _listed_runtime(key):
     if key[0] == 'tv':
         episodes = (_season_data(key[1], key[2]) or {}).get('episodes') or []
         minutes = next((e.get('runtime') for e in episodes if e.get('episode_number') == key[3]), 0)
@@ -301,7 +364,7 @@ def glanced(pos, duration):
     return pos < (min(limit, duration * .05) if duration else limit)
 
 
-def save(key, pos, duration, ended=False, *, pending_scene=False):
+def save(key, pos, duration, ended=False, *, pending_scene=False, cut=None):
     if duration <= 0:
         return
     pos = min(max(0, pos), duration)
@@ -317,6 +380,9 @@ def save(key, pos, duration, ended=False, *, pending_scene=False):
                 return
         c.execute('INSERT OR REPLACE INTO tv_progress VALUES (?,?,?,?,?,?,?,?,?)',
                   (*key, round(pos * TICKS), round(duration * TICKS), int(watched), pct, time.time()))
+        if cut and key[0] == 'movie':
+            c.execute('INSERT OR REPLACE INTO kv (key, value, updated) SELECT ?1,?2,?3 WHERE NOT EXISTS '
+                      '(SELECT 1 FROM kv WHERE key=?1 AND value=?2)', (f'cut:{key[1]}', json.dumps(cut), time.time()))
     invalidate_index()
 
 

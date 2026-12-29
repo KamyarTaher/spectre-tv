@@ -407,6 +407,13 @@ body.booting #app, #launch.projecting + #app {
 .detail-actions .btn-react[aria-pressed=true].focused { color: var(--crimson); }
 .detail-actions .btn-secondary { background-color: #2e313ceb; }
 .detail-actions .btn-secondary.focused { background-color: #fff; }
+.detail-cuts { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .9rem; }
+.detail-cuts[hidden] { display: none; }
+.cut-chip { font-weight: 600; color: #d7dae3; }
+.cut-chip.active::after { bottom: .16rem; }
+.cut-chip.active { color: #fff; }
+.cut-chip.focused { color: #12131a; }
+.cut-note { font-size: .82em; font-weight: 600; opacity: .78; }
 /* A card knows a shorter text than the page. Rather than move everything when the rest comes, wait for it:
    a page that takes longer than half a second shows the short one meanwhile. */
 .pending :is(.detail-tagline,.detail-meta,.detail-overview,.detail-credits-line,.detail-actions-wrap) { animation: late 160ms linear .45s both; }
