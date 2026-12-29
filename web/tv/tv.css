@@ -407,8 +407,47 @@ body.booting #app, #launch.projecting + #app {
 .detail-actions .btn-react[aria-pressed=true].focused { color: var(--crimson); }
 .detail-actions .btn-secondary { background-color: #2e313ceb; }
 .detail-actions .btn-secondary.focused { background-color: #fff; }
-.detail-cuts { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .9rem; }
-.detail-cuts[hidden] { display: none; }
+.detail-choices { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 2.2rem; margin-top: .9rem; }
+.detail-cuts { display: flex; flex-wrap: wrap; gap: .6rem; }
+.detail-choices[hidden], .detail-cuts[hidden], #detail-bonus[hidden] { display: none; }
+/* Not a cut of the film but a door to something else: set apart, square and with an arrow. */
+#detail-bonus { position: relative; min-height: 2.46rem; padding: .4rem .9rem; border-radius: .6rem; font-size: 1rem; gap: .5rem; }
+#detail-bonus .icon { width: 1.05rem; height: 1.05rem; }
+.detail-cuts:not([hidden]) + #detail-bonus::before {
+  content: ""; position: absolute; left: -1.1rem; top: .35rem; bottom: .35rem; width: 1px; background: #ffffff45;
+}
+.drawer-overlay { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: flex-end; background: #030408bf; }
+.drawer-panel {
+  height: 100%; width: 54vw; max-width: 56rem; padding: 5.5vh var(--edge) 5vh 2.5rem;
+  display: flex; flex-direction: column; background: #101117; border-left: 1px solid var(--line); box-shadow: -2rem 0 6rem #0009;
+}
+.drawer-panel > .section-mini-label { flex: none; }
+.drawer-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 1.12rem; margin: .7rem 0 .5rem; }
+.drawer-head h2 { font-size: 1.9rem; font-weight: 750; overflow-wrap: anywhere; }
+.drawer-head p { margin-top: .4rem; }
+.drawer-head button { flex: none; }
+.extras-list { display: flex; flex-direction: column; gap: .58rem; min-height: 0; margin: 0 -.85rem; padding: .85rem; overflow: hidden auto; }
+.extra-item {
+  position: relative; overflow: hidden; flex: none; width: 100%; min-height: 5rem; display: grid; align-items: center; text-align: left;
+  grid-template-columns: 2.2rem minmax(0,1fr) auto; gap: .95rem; padding: 1rem 1.1rem;
+  border-radius: var(--radius); border: 1px solid #ffffff14; background: var(--panel);
+}
+.extra-item.focused { background: #2a2d38; box-shadow: 0 0 0 .2rem white; }
+.extra-rank { color: #a3a8b8; font-size: 1.4rem; font-weight: 700; text-align: center; }
+.extra-name { font-size: 1.15rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.extra-play {
+  display: inline-flex; align-items: center; gap: .45rem; padding: .54rem .84rem;
+  border-radius: 3rem; font-weight: 650; font-size: .99rem; color: var(--soft); background: #ffffff0d;
+}
+.focused .extra-play { background: white; color: #101116; }
+.extras-section { margin: .9rem 0 .1rem; color: var(--muted); font-weight: 650; }
+@media (max-width: 900px) {
+  .drawer-panel { width: 100%; max-width: none; padding: 1.2rem 1rem; border-left: 0; }
+  .drawer-head h2 { font-size: 1.35rem; }
+  .extra-item { grid-template-columns: 1.5rem minmax(0,1fr) auto; gap: .55rem; padding: .78rem; }
+  .extra-play { font-size: 0; gap: 0; padding: .65rem; }
+  .extra-play svg { width: 18px; height: 18px; }
+}
 .cut-chip { font-weight: 600; color: #d7dae3; }
 .cut-chip.active::after { bottom: .16rem; }
 .cut-chip.active { color: #fff; }

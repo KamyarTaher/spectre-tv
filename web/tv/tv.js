@@ -311,7 +311,7 @@
 
   // The browse grid is deterministic. Variable-height panels use one snapshot
   // of unscaled offsets per render, independent of their current scroll position.
-  const layers = ['exit', 'trailer', 'episodes', 'detail'].map(id => $('#' + id + '-overlay'));
+  const layers = ['exit', 'trailer', 'extras', 'episodes', 'detail'].map(id => $('#' + id + '-overlay'));
   const app = $('#app');
   const navTabs = $$('.nav-btn');
   function activeScope() {
@@ -479,6 +479,8 @@
       reveal(el, $('#search-suggest-bar'), 10, true);
     } else if (el.closest('#episodes-list')) {
       reveal(el, $('#episodes-list'), 24);
+    } else if (el.closest('#extras-list')) {
+      reveal(el, $('#extras-list'), 16);
     } else if (el.closest('#season-tabs')) {
       reveal(el, $('#season-tabs'), 16);
     } else if (el.closest('#detail-scroll')) {
@@ -698,7 +700,7 @@
     const bothLower = visible($('#detail-similar-section')) && visible($('#detail-cast-section')) &&
       $('#detail-lower-grid')?.classList.contains('has-both') && (window.innerWidth || 1920) > 1080;
     if (!grids.has(scope)) {
-      const lines = [[$('#detail-back')], ...gridLines($('#detail-actions')), ...gridLines($('#detail-cuts'))];
+      const lines = [[$('#detail-back')], ...gridLines($('#detail-actions')), ...gridLines($('#detail-choices'))];
       if (bothLower) {
         const simRows = gridLines($('#detail-similar'));
         const castRows = gridLines($('#detail-cast'));
@@ -781,6 +783,12 @@
     if (scope.id === 'trailer-overlay') {
       return $(dir === 'up' || !scope.classList.contains('playing') ? '#trailer-close' : '#trailer-toggle');
     }
+    if (scope.id === 'extras-overlay') {
+      if (dir === 'left') return closeExtras();
+      const rows = [$('#extras-close'), ...Array.from($('#extras-list').children).filter(row => row.classList.contains('focusable'))];
+      const at = rows.indexOf(el);
+      return dir === 'up' ? rows[at - 1] || null : dir === 'down' ? rows[at + 1] || null : null;
+    }
     if (scope.id === 'episodes-overlay') return episodesTarget(el, dir);
     if (scope.id === 'detail-overlay') return detailTarget(scope, el, dir);
     if (state.tab === 'search') {
@@ -837,6 +845,7 @@
         resumeAfterOverlay();
         return;
       case 'trailer-overlay': return closeTrailer();
+      case 'extras-overlay': return closeExtras();
       case 'episodes-overlay': return closeEpisodesOverlay();
       case 'detail-overlay':
         if (closeMorePanel(true)) return;
@@ -1121,7 +1130,7 @@
         }
         return;
       }
-      const area = e.target.closest('#detail-scroll, #episodes-list, #season-tabs, .search-left, #search-results, #stage');
+      const area = e.target.closest('#detail-scroll, #extras-list, #episodes-list, #season-tabs, .search-left, #search-results, #stage');
       if (area) stopScroll(area);
       if (activeScope().id === 'app' && isBrowse() && e.deltaY) {
         e.preventDefault();
@@ -1143,7 +1152,7 @@
           e.preventDefault();
         }
         setFocus(el, false);
-      } else if (e.target === $('#exit-overlay')) {
+      } else if (e.target === $('#exit-overlay') || e.target === $('#extras-overlay')) {
         handleBack();
       }
     });
@@ -2511,7 +2520,10 @@
         }
       }
       const item = session.item;
-      const recorded = payload && payload.pos != null;
+      // An extra has a position of its own: nothing of the film changes.
+      const extra = item.media_type === 'bonus';
+      if (extra && state.extras && state.currentDetail) loadExtras(state.currentDetail);
+      const recorded = !extra && payload && payload.pos != null;
       let restoreFocusTarget = null;
       if (recorded) {
         state.playbackDirty = true;
@@ -3100,11 +3112,17 @@
     const row = $('#detail-cuts');
     const cuts = (item && item.cuts) || [];
     const chosen = chosenCut(item);
-    const shown = JSON.stringify([cuts, chosen && chosen.id]);
+    const shown = JSON.stringify([cuts, chosen && chosen.id, !!item && !!item.bonus && item.id]);
     if (row.shown === shown) return;
     row.shown = shown;
     const focused = state.focusedEl && row.contains(state.focusedEl) && state.focusedEl.dataset.cut;
     row.hidden = cuts.length < 2;
+    // Beside the cuts and not one of them: it opens a list and changes nothing to what the main button plays.
+    const bonus = $('#detail-bonus');
+    bonus.hidden = !item || !item.bonus;
+    bonus.innerHTML = icon('list') + 'Extras' + icon('next');
+    bonus.onclick = () => openExtras(item);
+    $('#detail-choices').hidden = row.hidden && bonus.hidden;
     row.replaceChildren(...(row.hidden ? [] : cuts.map(cut => {
       const chip = button('filter-chip cut-chip', esc(cut.label) + (cut.note ? ` <span class="cut-note">${esc(cut.note)}</span>` : ''),
         () => pickCut(item, cut));
@@ -3115,6 +3133,73 @@
       return chip;
     })));
     if (focused) setFocus(Array.from(row.children).find(chip => chip instanceof HTMLElement && chip.dataset.cut === focused) || $('#detail-play'), false);
+  }
+
+  // What comes with a film has a list of its own.
+  function openExtras(item) {
+    if (item !== state.currentDetail || player.active) return;
+    pauseSpotlight(0);
+    $('#toast').classList.add('hidden');
+    state.extrasOrigin = state.focusedEl;
+    state.extras = {items: null, error: ''};
+    $('#extras-overlay').classList.remove('hidden');
+    $('#extras-title').textContent = item.title;
+    renderExtras(item);
+    loadExtras(item);
+  }
+
+  async function loadExtras(item) {
+    const asked = state.extras;
+    const r = await api(`/api/tv/bonus/${item.id}`);
+    if (playbackDone) await playbackDone;
+    if (asked !== state.extras || item !== state.currentDetail) return;
+    if (r.ok) Object.assign(asked, {items: r.data.items, error: ''});
+    else if (!asked.items) asked.error = r.data.error || 'Extras are unavailable right now.';
+    if (activeScope().id === 'extras-overlay') renderExtras(item);
+  }
+
+  function renderExtras(item) {
+    invalidatePanels();
+    const list = $('#extras-list');
+    const focused = list.contains(state.focusedEl) && state.focusedEl.dataset.extra;
+    const {items, error} = state.extras;
+    $('#extras-subtitle').textContent = items && items.length ? `${items.length} video${items.length > 1 ? 's' : ''} besides the film` : '';
+    list.innerHTML = '';
+    let section = '';
+    (items || []).forEach((extra, idx) => {
+      if (extra.section !== section) {
+        section = extra.section;
+        const heading = document.createElement('p');
+        heading.className = 'extras-section';
+        heading.textContent = section;
+        list.appendChild(heading);
+      }
+      const label = inProgress(extra) ? 'Resume' : extra.played ? 'Watch again' : 'Play';
+      const row = button('extra-item', `
+        <span class="extra-rank">${pad(idx + 1)}</span>
+        <span class="extra-name">${esc(extra.title)}</span>
+        <span class="extra-play">${icon('play')} ${label}</span>${progressBar(extra)}`, b => {
+        if (player.active) return;
+        ++state.pollSeq;
+        player.open({media_type: 'bonus', id: item.id, episode_number: extra.id, title: extra.title, film: item.title,
+          year: item.year, imdb_id: item.imdb_id}, {local: true}, b);
+      });
+      row.dataset.extra = String(extra.id);
+      row.setAttribute('aria-label', `${label} the extra ${extra.title}`);
+      list.appendChild(row);
+    });
+    if (!items || !items.length) list.textContent = error || (items ? 'No extras.' : 'Loading…');
+    const rows = Array.from(list.children).filter(el => el instanceof HTMLElement && el.dataset.extra);
+    setFocus(rows.find(el => el.dataset.extra === focused) || rows[0] || $('#extras-close'), !!focused);
+  }
+
+  function closeExtras() {
+    stopScroll($('#extras-list'));
+    $('#extras-overlay').classList.add('hidden');
+    state.extras = null;
+    setFocus(visible(state.extrasOrigin) ? state.extrasOrigin : $$('#detail-actions .focusable').find(visible), false);
+    resumeAfterOverlay();
+    return null;
   }
 
   function pickCut(item, cut) {
@@ -5020,6 +5105,7 @@
     initSearchUI();
     initSettingsHandlers();
     $('#detail-back').innerHTML = icon('back') + 'Back';
+    $('#extras-close').innerHTML = icon('close') + 'Close';
     if ($('#episodes-back')) $('#episodes-back').innerHTML = icon('back') + 'Back';
     $('#search-clear').innerHTML = icon('close');
     document.addEventListener('error', e => {
@@ -5077,6 +5163,7 @@
       };
     }
     $('#detail-back').onclick = closeDetail;
+    $('#extras-close').onclick = closeExtras;
     if ($('#episodes-back')) $('#episodes-back').onclick = closeEpisodesOverlay;
     // The results scroll on their own beside the keyboard, the whole page scrolls on a phone.
     for (const el of [$('#search-results'), $('.search-layout')]) {
