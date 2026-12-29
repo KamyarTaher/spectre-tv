@@ -645,10 +645,11 @@ function richSandbox({onFetch, manualFrames = false, webos = false, touch = fals
         child.isConnected = true;
         return child;
       },
-      replaceChildren() {
+      replaceChildren(...added) {
         html = '';
         for (const child of children) { child.isConnected = false; child.parentElement = null; }
         children.length = 0;
+        for (const child of added) el.appendChild(child);
       },
       addEventListener(type, fn) {
         if (!listeners.has(type)) listeners.set(type, []);
@@ -3990,4 +3991,35 @@ test('a television scrolls a list by itself, and forgets a movement that never e
     assert.match(block, new RegExp(list + '[^{]*\\{ will-change: transform; \\}'));
   }
   assert.match(block, /\.episode-row \{ content-visibility: auto; contain-intrinsic-block-size: auto 9\.45rem; \}/);
+});
+
+test('a film kept in several cuts offers them under its buttons and plays the one picked', async () => {
+  const cuts = [
+    {id: 'cinema', label: 'Theatrical', note: '', on_disk: true, selected: true, names: ['cinema']},
+    {id: 'extended', label: 'Extended', note: '', on_disk: true, selected: false, names: ['extended', 'director']},
+  ];
+  const film = {id: 501, media_type: 'movie', title: 'Film', available: true, cuts};
+  const s = richSandbox({onFetch: async path => path.includes('/detail/') ? {ok: true, item: film} : {ok: true}});
+  s.ui.state.config = {prefs: {}};
+  s.ui.state.tab = 'home';
+  const page = s.document.querySelector('#detail-overlay');
+  for (const id of ['#detail-actions', '#detail-cuts']) page.appendChild(s.document.querySelector(id));
+  await s.ui.openDetail(film);
+  await flush();
+  const row = s.document.querySelector('#detail-cuts'), play = s.document.querySelector('#detail-play');
+  const chips = () => row.children.map(c => [c.dataset.cut, c.getAttribute('aria-checked')]);
+  assert.equal(row.hidden, false);
+  assert.deepEqual(chips(), [['cinema', 'true'], ['extended', 'false']]);
+  s.ui.setFocus(row.children[1], false);
+  row.children[1].click();
+  assert.deepEqual(chips(), [['cinema', 'false'], ['extended', 'true']]);
+  assert.equal(s.ui.state.focusedEl, play);
+  s.ui.watch(s.ui.state.currentDetail, play);
+  assert.deepEqual([s.plays[0].opts.cut, s.plays[0].opts.local], ['extended', true]);
+  s.ui.state.cut = 'cinema';
+  s.ui.player.hooks.restore({item: film, advancing: false, origin: play, body: {}, play: {duration: 7200, cut: 'director'}}, {pos: 2400});
+  assert.deepEqual(chips(), [['cinema', 'false'], ['extended', 'true']], 'Resume goes on in the cut that played');
+  s.ui.state.currentDetail = {...film, cuts: []};
+  s.ui.updatePrimary(s.ui.state.currentDetail);
+  assert.equal(row.hidden, true);
 });

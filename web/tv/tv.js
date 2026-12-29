@@ -698,8 +698,7 @@
     const bothLower = visible($('#detail-similar-section')) && visible($('#detail-cast-section')) &&
       $('#detail-lower-grid')?.classList.contains('has-both') && (window.innerWidth || 1920) > 1080;
     if (!grids.has(scope)) {
-      const actionRows = gridLines($('#detail-actions'));
-      const lines = [[$('#detail-back')], ...actionRows];
+      const lines = [[$('#detail-back')], ...gridLines($('#detail-actions')), ...gridLines($('#detail-cuts'))];
       if (bothLower) {
         const simRows = gridLines($('#detail-similar'));
         const castRows = gridLines($('#detail-cast'));
@@ -2532,6 +2531,9 @@
         updateCards(same, fields);
         if (same(state.currentDetail)) {
           Object.assign(state.currentDetail, fields);
+          // Resume goes on in the cut that was playing, also one picked by hand.
+          const cut = (state.currentDetail.cuts || []).find(c => c.names.includes(session.play.cut));
+          if (cut) state.cut = cut.id;
           updatePrimary(state.currentDetail);
           $('#detail-meta').innerHTML = metadata(state.currentDetail, true);
         }
@@ -2631,8 +2633,9 @@
     const episode = tv ? options.episode || (season === item.season_number && item.episode_number) || 1 : null;
     const target = tv && item === state.currentDetail && listed(season, episode);
     if (target ? !playable(target) : !(options.local ?? playable(item))) return;
-    const local = !arriving((target || item).status || target?.play?.state);
-    player.open(item, {...options, local, season, episode}, btn);
+    const cut = chosenCut(item);
+    const local = cut ? cut.on_disk : !arriving((target || item).status || target?.play?.state);
+    player.open(item, {...options, local, season, episode, ...(cut && {cut: cut.id})}, btn);
   }
 
   async function toggleWatchlist(item) {
@@ -2695,10 +2698,11 @@
     const season = tv ? main ? item.season_number || 1 : state.selectedSeason : undefined;
     const episode = tv ? main ? item.episode_number || 1 : el.episode.episode_number : undefined;
     const ep = el.episode || listed(season, episode);
-    if (!playable(ep || item) || arriving((ep || item).status || ep?.play?.state)) return;
+    const cut = chosenCut(item);
+    if (cut ? !cut.on_disk : !playable(ep || item) || arriving((ep || item).status || ep?.play?.state)) return;
     holdTimer = setTimeout(() => {
       if (state.focusedEl === el && item === state.currentDetail && !player.active && !trailer && !detailSpotlight && !document.hidden) {
-        player.hold(item, {season, episode, local: true});
+        player.hold(item, {season, episode, local: true, ...(cut && {cut: cut.id})});
       }
     }, 600);
   }
@@ -2718,6 +2722,8 @@
     const seq = ++state.detailSeq;
     ++state.seasonSeq;
     state.currentDetail = null;
+    state.cut = null;
+    renderCuts(null);
     state.selectedSeason = null;
     state.pendingEpisodeFocus = false;
     clearTimeout(state.seasonSwitchTimer);
@@ -3084,8 +3090,46 @@
     }
   }
 
+  // A film kept in several cuts: the one picked on its page, or the one the server would open.
+  function chosenCut(item) {
+    const cuts = (item && item === state.currentDetail && item.cuts) || [];
+    return cuts.find(c => c.id === state.cut) || cuts.find(c => c.selected);
+  }
+
+  function renderCuts(item) {
+    const row = $('#detail-cuts');
+    const cuts = (item && item.cuts) || [];
+    const chosen = chosenCut(item);
+    const shown = JSON.stringify([cuts, chosen && chosen.id]);
+    if (row.shown === shown) return;
+    row.shown = shown;
+    const focused = state.focusedEl && row.contains(state.focusedEl) && state.focusedEl.dataset.cut;
+    row.hidden = cuts.length < 2;
+    row.replaceChildren(...(row.hidden ? [] : cuts.map(cut => {
+      const chip = button('filter-chip cut-chip', esc(cut.label) + (cut.note ? ` <span class="cut-note">${esc(cut.note)}</span>` : ''),
+        () => pickCut(item, cut));
+      chip.dataset.cut = cut.id;
+      chip.classList.toggle('active', cut === chosen);
+      chip.setAttribute('role', 'radio');
+      chip.setAttribute('aria-checked', String(cut === chosen));
+      return chip;
+    })));
+    if (focused) setFocus(Array.from(row.children).find(chip => chip instanceof HTMLElement && chip.dataset.cut === focused) || $('#detail-play'), false);
+  }
+
+  function pickCut(item, cut) {
+    if (item !== state.currentDetail || player.active) return;
+    if (cut !== chosenCut(item)) {
+      state.cut = cut.id;
+      player.release();       // It was started ahead for the other cut.
+      updatePrimary(item);
+    }
+    setFocus($('#detail-play'), false);     // OK once more, and it plays.
+  }
+
   function updatePrimary(item) {
     invalidatePanels();
+    renderCuts(item);
     const play = $('#detail-play');
     const list = $('#detail-actions .watch');
     const first = item.media_type === 'tv' && listed(item.season_number || 1, item.episode_number || 1);

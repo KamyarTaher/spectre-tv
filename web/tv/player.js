@@ -1494,7 +1494,7 @@ window.createSpectrePlayer = function (ui) {
   }
   function request(item, options) {
     const body = {media_type: item.media_type, tmdb_id: item.id || item.tmdb_id, title: item.title,
-      original_title: item.original_title, year: item.year, imdb_id: item.imdb_id, device: deviceId,
+      original_title: item.original_title, year: item.year, imdb_id: item.imdb_id, cut: options.cut, device: deviceId,
       client: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
       caps: capabilities()};
     if (body.media_type === 'tv') {
@@ -1511,7 +1511,7 @@ window.createSpectrePlayer = function (ui) {
   }
   // The TV fills its buffer before the first image moves: three to eight seconds for a film on the disk. While a
   // title waits on its page, the same start is made without sound or picture, then held. OK only releases it.
-  const sameTitle = (a, b) => ['media_type', 'tmdb_id', 'season', 'episode'].every(k => String(a[k]) === String(b[k]));
+  const sameTitle = (a, b) => ['media_type', 'tmdb_id', 'season', 'episode', 'cut'].every(k => String(a[k]) === String(b[k]));
   /** @type {SpectreHeld<ReturnType<typeof request>> | null} */
   let held = null;
   function hold(item, options = {}) {

@@ -24,8 +24,8 @@
   "sha": "eb9d4fa98fd39489"
  },
  "/tv/player.js": {
-  "v": "89",
-  "sha": "f2dae2ac1b0ad510"
+  "v": "90",
+  "sha": "389e447713a540d4"
  },
  "/tv/spotlights/runtime.js": {
   "v": "63",
@@ -36,11 +36,11 @@
   "sha": "95a96620cce1aab9"
  },
  "/tv/tv.css": {
-  "v": "89",
-  "sha": "73a299784a751e94"
+  "v": "90",
+  "sha": "f61c279b4ae4f924"
  },
  "/tv/tv.js": {
-  "v": "103",
-  "sha": "187a73148f1f1409"
+  "v": "106",
+  "sha": "0f865e18f0c294a3"
  }
 }
