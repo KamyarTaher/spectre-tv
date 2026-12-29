@@ -25,13 +25,13 @@ class Names(unittest.TestCase):
             'Dumb.1994.UNRATED.EXTENDED.MULTi': 'extended', 'American.Pie.1999.UNRATED.MULTI': 'unrated',
             'Mohicans.1992.REMASTERED.THEATRICAL.MULTI': 'cinema', 'Aliens.1986.Special.Edition.MULTI': 'special',
             'Mad.Max.Fury.Road.Black.And.Chrome.Edition.2017.MULTI': 'mono', 'Logan.2017.NOIR.EDITION.MULTI': 'mono',
-            'Matrix.1999.BONUS.VOSTFR.480p': 'bonus', 'Film (1982) {edition-Final Cut}': 'final', 'Astro.Boy.Bonus.2009.MULTI': 'bonus',
+            'Matrix.1999.BONUS.VOSTFR.480p': 'bonus', 'Film (1982) {edition-Final Cut}': 'final', 'Astro.Boy.Bonus.2009.MULTI': 'bonus', 'Film [BONUS] Année 1 [720p x265]': 'bonus',
         }.items():
             self.assertEqual(tv_cuts.tagged(name), cut, name)
         for name in ('Uncut.Gems.2019.MULTI', 'The.Cut.2014.MULTI', 'The.Final.Cut.2004.MULTI', 'DC.2026.VOSTFR',
                      'LEGO.DC.Comics.Super.Heros.2018.MULTI', 'Une.Aussi.Longue.Absence.1961.VFF', 'Blade.Runner.2049.2017.MULTI',
                      'The.Dark.Knight.Le.Chevalier.noir.2008.MULTI', 'Le.Guide.Pervers.Du.Cinema.2006.DOC', 'Film.2014.IMAX.MULTI',
-                     'The.Thing.Collectors.Edition.1982.1982.MULTI', 'Film.2020.MULTI+BONUS.1080p', '', None):
+                     'The.Thing.Collectors.Edition.1982.1982.MULTI', 'Bonus Track', 'Bonus Track 1080p', 'Film.2020.MULTI+BONUS.1080p', '', None):
             self.assertIsNone(tv_cuts.tagged(name), name)
 
     def test_two_names_for_the_long_version_make_one_choice_under_the_usual_name(self):

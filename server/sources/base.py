@@ -13,7 +13,7 @@ def file_identity(stat):
 
 @dataclass(frozen=True)
 class Entry:
-    """A stable source key identifies one playable movie or episode.
+    """A stable source key identifies one playable movie, episode or extra of a movie.
 
     Use the same series title and year for every episode of a show.
     Optional numeric TMDB IDs bypass title matching, even without an API key.
@@ -21,7 +21,7 @@ class Entry:
 
     key: str
     title: str
-    media_type: Literal["movie", "tv"] = "movie"
+    media_type: Literal["movie", "tv", "bonus"] = "movie"  # bonus: title and year are those of its movie.
     year: int | None = None
     season: int = 0
     episode: int = 0

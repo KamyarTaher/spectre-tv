@@ -4023,3 +4023,35 @@ test('a film kept in several cuts offers them under its buttons and plays the on
   s.ui.updatePrimary(s.ui.state.currentDetail);
   assert.equal(row.hidden, true);
 });
+
+test('extras have a button and a list apart from the cuts, and playing one changes nothing of the film', async () => {
+  const film = {id: 601, media_type: 'movie', title: 'Film', available: true, resume_ticks: 9e9, played: false, bonus: true, cuts: []};
+  let items = [{id: 11, title: 'Making of', section: ''}, {id: 12, title: 'The door', section: 'Deleted Scenes'}]
+    .map(i => ({...i, on_disk: true, played: false, played_pct: 0, resume_ticks: 0, remaining_min: 0}));
+  const s = richSandbox({onFetch: async path => path.includes('/detail/') ? {ok: true, item: film} : path.includes('/bonus/') ? {ok: true, items} : {ok: true}});
+  s.ui.state.config = {prefs: {}};
+  s.ui.state.tab = 'home';
+  const page = s.document.querySelector('#detail-overlay'), drawer = s.document.querySelector('#extras-overlay');
+  for (const id of ['#detail-actions', '#detail-cuts', '#detail-bonus']) page.appendChild(s.document.querySelector(id));
+  drawer.appendChild(s.document.querySelector('#extras-list'));
+  await s.ui.openDetail(film);
+  await flush();
+  const button = s.document.querySelector('#detail-bonus'), list = s.document.querySelector('#extras-list');
+  assert.deepEqual([button.hidden, s.document.querySelector('#detail-cuts').hidden], [false, true]);
+  s.ui.setFocus(button, false);
+  button.click();
+  await flush();
+  const rows = () => list.children.filter(el => el.dataset.extra);
+  assert.deepEqual(rows().map(r => r.dataset.extra), ['11', '12']);
+  assert.equal(list.children[1].textContent, 'Deleted Scenes');
+  rows()[1].click();
+  const {item} = s.plays.at(-1);
+  assert.deepEqual([item.media_type, item.id, item.episode_number, item.title, item.film], ['bonus', 601, 12, 'The door', 'Film']);
+  items = items.map(i => i.id === 12 ? {...i, resume_ticks: 6e9, played_pct: 50} : i);
+  s.ui.player.hooks.restore({item, advancing: false, origin: rows()[1], body: {}, play: {duration: 1200}}, {pos: 600});
+  await flush();
+  assert.ok(rows()[1].innerHTML.includes('Resume'));
+  assert.equal(s.ui.state.currentDetail.resume_ticks, 9e9, 'the position in the film is its own');
+  s.ui.handleBack();
+  assert.equal(s.ui.state.focusedEl, button);
+});

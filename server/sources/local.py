@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import re
 import stat
+import zlib
 
+from .. import tv_cuts
 from .base import Entry, Source, file_identity
 
 VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".webm", ".ts", ".mov", ".m2ts"}
@@ -39,6 +41,42 @@ def episode_info(path):
     return None
 
 
+def extra_of(relative):
+    """(film, title, section) when this file comes with a film: a trailer, a making-of, a disc of extras. Else None."""
+    folders = relative.parts[:-1]
+    at = next((i for i, name in enumerate(folders) if i and name.casefold() in EXTRA_FOLDERS), None)
+    suffix = EXTRA.search(relative.stem)
+    disc = folders[0] if folders else relative.stem
+    if at is None and not suffix and tv_cuts.tagged(disc) != tv_cuts.BONUS:
+        return None
+    title = relative.stem[:suffix.start()] if suffix else relative.stem
+    if at is not None:
+        film, section = folders[at - 1], folders[at:]
+        section = section[1:] if section[0].casefold() == "extras" else section
+    elif suffix:
+        film, section = folders[-1] if folders else title, ()
+        if movie_name(TMDB.sub("", title)) == movie_name(TMDB.sub("", film)) or title == film:
+            title = suffix[0][1:].replace("behindthescenes", "behind the scenes").replace("deleted", "deleted scene").capitalize()
+    else:
+        film, section = re.sub(r"(?i)[ ._-]*\bbonus\b", "", disc), folders[1:]
+        if folders and movie_name(TMDB.sub("", title)) == movie_name(TMDB.sub("", film)) and movie_name(film)[1]:
+            return None     # The film itself, kept together with its extras.
+        title = "Extras" if len(relative.parts) == 1 else title
+    title = title if " " in title else re.sub(r"[._]+", " ", title)
+    return film, title.strip(), " · ".join(section)
+
+
+def describe_extra(relative, modified, identity=None):
+    film, title, section = extra_of(relative)
+    tag = TMDB.search(relative.as_posix())
+    name, year = movie_name(TMDB.sub("", film))
+    # Numbered by what it is called, so that a better copy keeps its position.
+    number = zlib.crc32(f"{section}/{title}".casefold().encode()) & 0x7FFFFFFF or 1
+    if name:
+        return Entry("bonus/" + relative.as_posix(), name, "bonus", year, 0, number, int(tag[1]) if tag else None,
+                     modified, identity)
+
+
 def describe(kind, relative, modified, identity=None):
     name = relative.stem
     season = episode = 0
@@ -63,7 +101,7 @@ class LocalFolderSource(Source):
 
     def resolve(self, entry):
         kind, _, relative = entry.key.partition("/")
-        root = self.roots.get(kind)
+        root = self.roots.get("movie" if kind == "bonus" else kind)
         if not root or kind != entry.media_type or not relative:
             raise FileNotFoundError
         path = root / relative
@@ -84,10 +122,10 @@ class LocalFolderSource(Source):
                 # A series may itself be called Extras: only skip that folder inside a title.
                 inside = Path(parent) != root
                 dirs[:] = sorted(name for name in dirs if not name.startswith(".")
-                                 and not (inside and name.casefold() in EXTRA_FOLDERS))
+                                 and not (kind == "tv" and inside and name.casefold() in EXTRA_FOLDERS))
                 for name in sorted(files):
                     if (name.startswith(".") or Path(name).suffix.lower() not in VIDEO
-                            or EXTRA.search(Path(name).stem)
+                            or (kind == "tv" and EXTRA.search(Path(name).stem))
                             or re.search(r"(?i)(?:^|[ ._-])sample[ ._-]", name)):
                         continue
                     path = Path(parent) / name
@@ -97,7 +135,9 @@ class LocalFolderSource(Source):
                             continue
                         relative = path.relative_to(root)
                         relative.as_posix().encode("utf-8")
-                        entry = describe(kind, relative, meta.st_mtime, file_identity(meta))
+                        extra = kind == "movie" and extra_of(relative)
+                        entry = (describe_extra(relative, meta.st_mtime, file_identity(meta)) if extra
+                                 else describe(kind, relative, meta.st_mtime, file_identity(meta)))
                         if entry:
                             yield entry
                     except (OSError, UnicodeError):

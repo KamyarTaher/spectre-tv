@@ -227,6 +227,7 @@ interface SpectreMediaItem {
   cast?: SpectreCastMember[];
   similar?: SpectreMediaItem[];
   cuts?: SpectreCut[];
+  bonus?: boolean;
   available?: boolean;
   in_library?: boolean;
   in_watchlist?: boolean;

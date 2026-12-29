@@ -600,6 +600,8 @@ class Session:
     def load_segments(self):
         try:
             media_type, tmdb_id = self.key[:2]
+            if media_type == 'bonus':
+                return      # The known moments are those of the film.
             imdb = self.imdb_id
             if not imdb and self.key[1] < tv_library.LOCAL_ID and tv_db.get_secret('tmdb_api_key'):
                 from .tv_catalog import tmdb_get

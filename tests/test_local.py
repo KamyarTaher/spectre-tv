@@ -105,6 +105,8 @@ class LibraryTests(unittest.TestCase):
                 ("1984", 1956, "movie"),
                 ("Other", 2010, "movie"),
                 ("Extras", None, "tv"),
+                ("Film", 2012, "bonus"),
+                ("Other", 2010, "bonus"),
             },
         )
 
