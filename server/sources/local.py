@@ -59,6 +59,8 @@ def extra_of(relative):
             title = suffix[0][1:].replace("behindthescenes", "behind the scenes").replace("deleted", "deleted scene").capitalize()
     else:
         film, section = re.sub(r"(?i)[ ._-]*\bbonus\b", "", disc), folders[1:]
+        if folders and movie_name(TMDB.sub("", title)) == movie_name(TMDB.sub("", film)) and movie_name(film)[1]:
+            return None     # The film itself, kept together with its extras.
         title = "Extras" if len(relative.parts) == 1 else title
     title = title if " " in title else re.sub(r"[._]+", " ", title)
     return film, title.strip(), " · ".join(section)

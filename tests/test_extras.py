@@ -47,6 +47,7 @@ class Extras(unittest.TestCase):
             'Film.2012.BONUS.1080p/Making-of.mkv': ('Film.2012.1080p', 'Making-of', ''),
             'Film.2012.BONUS.1080p.mkv': ('Film.2012.1080p', 'Extras', ''),
             'Film (2012)/Film (2012).mkv': None, 'Extras (2005).mkv': None, 'Trailers/Film (2012).mkv': None,
+            'Film.2012.BONUS.1080p/Film.2012.1080p.mkv': None, 'Bonus Track.mkv': None,
         }.items():
             self.assertEqual(extra_of(Path(name)), extra, name)
 

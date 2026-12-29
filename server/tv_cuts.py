@@ -50,8 +50,11 @@ def tagged(name):
     words = ' '.join(re.findall(r'[^\W_]+', ''.join(c for c in plain if not unicodedata.combining(c)).casefold()))
     year = _YEAR.search(words)
     if not year:
-        # Nothing separates the title from the rest: "DC" may be the publisher, "The Cut" the film.
-        cut, _ = _named(words)
+        # Nothing separates the title from the rest: "DC" may be the publisher, "The Cut" and "Bonus Track" films.
+        cut, start = _named(words)
+        if cut == BONUS:
+            # The name of a release, "Film [BONUS] 720p": a title first, and a picture size after.
+            return cut if set(words[:start].split()) - _ARTICLES and re.search(r'\b\d{3,4}p\b', words[start:]) else None
         return cut if cut in LABELS and not re.search(r'\bdc\b', words) else None
     cut, _ = _named(words[year.end():])
     if cut:
