@@ -12,6 +12,8 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/tv/tv-icon-180.png">
   <meta name="description" content="Browse your movies and series on Spectre TV.">
   <link rel="preconnect" href="https://image.tmdb.org">
+  <!-- The drawn titles are read pixel by pixel: the browser asks for them on a connection of their own. -->
+  <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
   <title>Spectre TV</title>
   <!-- Request Home early so the first cards appear sooner on slow Wi-Fi. -->
   <script src="/tv/home.js?v=2"></script>
@@ -382,6 +384,6 @@
   </section>
   <script src="/tv/android.js?v=3"></script>
   <script src="/tv/player.js?v=91"></script>
-  <script src="/tv/tv.js?v=108"></script>
+  <script src="/tv/tv.js?v=109"></script>
 </body>
 </html>
