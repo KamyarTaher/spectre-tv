@@ -563,6 +563,7 @@
         if (el !== prev) previewSelection(el);
       }
     }
+    if (el !== prev && el.media && el.classList.contains('card') && !el.shelf?.catalog) warmDetail(el);
     if (!television && spotlight && el.dataset.nav === 'home' && scope === app) restorePremiere();
     if (!el.dataset.nav && scope === app) state.lastContent = el;
     if (scroll && (!el.dataset.nav || !television)) alignFocus(el);
@@ -1851,15 +1852,22 @@
 
   // The plain title only shows when there is no drawn one, or when that one is late: both in turn look like a flash.
   function renderTitle(root, item, expected = false) {
+    // A page is painted from its card, then again once complete: the same title must not go and come back.
+    const shown = root.lastElementChild;
+    if (item.logo && shown?.tagName === 'IMG' && !shown.hidden && shown.alt === item.title && shown.src === logoSource(item).src) return;
     clearTimeout(root.titleTimer);
+    // A text already read stays until the drawn title takes its place, never an empty line between the two.
+    const read = shown?.tagName === 'H1' && !shown.style.visibility && shown.textContent === typo(item.title);
     const plain = document.createElement('h1');
     plain.className = 'hero-title-text' + (item.title.length > 35 ? ' long' : '');
     plain.textContent = typo(item.title);
     root.innerHTML = '';
     root.appendChild(plain);
     if (!item.logo && !expected) return;
-    plain.style.visibility = 'hidden';
-    root.titleTimer = setTimeout(() => { plain.style.visibility = ''; }, 700);
+    if (!read) {
+      plain.style.visibility = 'hidden';
+      root.titleTimer = setTimeout(() => { plain.style.visibility = ''; }, 700);
+    }
     if (!item.logo) return;
     const {small, src} = logoSource(item);
     let img = logos.get(src);
@@ -1937,6 +1945,19 @@
         warmLogo(item);
       }).catch(() => {});
     }
+  }
+
+  // A card outside the shelves, of a search or of similar titles: its page is ready, title included, when OK opens it.
+  function warmDetail(card) {
+    const item = card.media;
+    state.previewTimer = setTimeout(() => {
+      if (state.focusedEl !== card || document.hidden || player.active || navigator.connection?.saveData) return;
+      const path = `/api/tv/detail/${item.media_type}/${item.id}`;
+      const ready = r => { if (r.ok && r.data.item) warmLogo(r.data.item); };
+      const hit = cached(path);
+      if (hit) ready(hit);
+      else readCatalog(path).then(ready).catch(() => {});
+    }, 150);
   }
 
   function metadata(item, detail) {
@@ -2890,7 +2911,7 @@
 
   function renderDetailContent(item) {
     paintScene($('#detail-backdrop'), item);
-    renderTitle($('#detail-logo-wrap'), item);
+    renderTitle($('#detail-logo-wrap'), item, item.logo === undefined && !!state.config?.tmdb);
     $('#detail-overlay').setAttribute('aria-label', item.title);
     $('#detail-tagline').textContent = typo(item.tagline);
     $('#detail-meta').innerHTML = metadata(item, true);

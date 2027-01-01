@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const BREATH = 40;
 const tv = name => readFileSync(join(__dirname, '../web/tv', name), 'utf8');
 const tvSource = tv('tv.js').replace("document.addEventListener('DOMContentLoaded', boot);",
-  'globalThis.ui = {state, switchTab, finishLaunchReveal, reconcileSpotlight, recheckSpotlight, applySpotlight, shutdownSpotlight, openTrailer, closeTrailer, bindTrailer, openDetail, setFocus, visible, nextTarget, settingsTarget, loadMyListView, handleBack, loadSelection, watch, pollDownloads, cardMarkup, showWindow, cardPlace, warmShelf, preloadNeighbors, clearBackdrops, shelfThumbs, backdrops, loadEpisodes, maybeExtendShelf, reducedMotion, scrollToPoint, stopScroll, loadBrowseTab, renderBrowseError, paintScene, renderHero, renderDetailContent, renderDetailButtons, updatePrimary, previewSelection, loadSettingsView, initSettingsHandlers, openEpisodesOverlay, closeEpisodesOverlay, browseTarget, scheduleContinueRefresh, kbHidden, updateDeviceMode, player, bindHistory, closeDetail, runSearch, initSearchUI, highlightSuggest, clearSearchAutocomplete, bindKeys() { launchRevealed = true; bindGlobalKeys(); bindSpotlightEvents(); }};');
+  'globalThis.ui = {state, switchTab, finishLaunchReveal, reconcileSpotlight, recheckSpotlight, applySpotlight, shutdownSpotlight, openTrailer, closeTrailer, bindTrailer, openDetail, setFocus, visible, nextTarget, settingsTarget, loadMyListView, handleBack, loadSelection, watch, pollDownloads, cardMarkup, showWindow, cardPlace, warmShelf, preloadNeighbors, clearBackdrops, shelfThumbs, backdrops, loadEpisodes, maybeExtendShelf, reducedMotion, scrollToPoint, stopScroll, loadBrowseTab, renderBrowseError, paintScene, renderHero, renderDetailContent, warmDetail, logos, renderDetailButtons, updatePrimary, previewSelection, loadSettingsView, initSettingsHandlers, openEpisodesOverlay, closeEpisodesOverlay, browseTarget, scheduleContinueRefresh, kbHidden, updateDeviceMode, player, bindHistory, closeDetail, runSearch, initSearchUI, highlightSuggest, clearSearchAutocomplete, bindKeys() { launchRevealed = true; bindGlobalKeys(); bindSpotlightEvents(); }};');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture({local = [], pending = []} = {}) {
@@ -2264,6 +2264,46 @@ test('browsing never shows the plain title before the drawn one', async () => {
   s.ui.previewSelection(bare);
   await fire(170);
   assert.ok(!wrap.children[0].style.visibility);
+});
+
+test('a film page never leaves an empty line between its text and its drawn title', async () => {
+  const s = richSandbox({webos: true});
+  s.ui.state.config = {tmdb: true};
+  const wrap = s.document.querySelector('#detail-logo-wrap');
+  const film = {media_type: 'movie', id: 1, title: 'Film'};
+  const drawn = {...film, logo: 'https://image.tmdb.org/t/p/w500/1.png'};
+  const fire = delay => { for (const [fn, ms] of [...s.timers]) if (ms === delay) { s.timers.delete(fn); fn.fn ? fn.fn() : fn(); } };
+  s.ui.renderDetailContent(film);
+  assert.equal(wrap.children[0].style.visibility, 'hidden', 'the page is on its way, maybe with a drawn title');
+  fire(700);
+  assert.equal(wrap.children[0].style.visibility, '', 'a late one gives way to the text');
+  s.ui.renderDetailContent(drawn);
+  assert.ok(!wrap.children[0].style.visibility, 'the text stays while the picture loads');
+  const logo = wrap.lastElementChild;
+  Object.assign(logo, {tagName: 'IMG', hidden: false, alt: 'Film'});
+  s.ui.renderDetailContent(drawn);
+  assert.equal(wrap.lastElementChild, logo, 'one already shown is not loaded again');
+  s.ui.renderDetailContent({...film, id: 2, title: 'Autre', logo: ''});
+  assert.ok(!wrap.children[0].style.visibility, 'no drawn title: the text at once');
+  assert.equal(wrap.children.length, 1);
+});
+
+test('a card of a search has its page and its drawn title ready before OK', async () => {
+  const asked = [];
+  const s = richSandbox({webos: true, onFetch: async path => { asked.push(path); return {ok: true, item: {logo: 'https://image.tmdb.org/t/p/w500/7.png'}}; }});
+  const card = {media: {id: 7, media_type: 'movie', title: 'Film 7'}};
+  s.ui.state.focusedEl = card;
+  s.ui.warmDetail(card);
+  s.ui.state.focusedEl = null;
+  for (const [fn, ms] of [...s.timers]) if (ms === 150) { s.timers.delete(fn); fn.fn ? fn.fn() : fn(); }
+  await flush();
+  assert.deepEqual(asked, [], 'only passed over');
+  s.ui.state.focusedEl = card;
+  s.ui.warmDetail(card);
+  for (const [fn, ms] of [...s.timers]) if (ms === 150) { s.timers.delete(fn); fn.fn ? fn.fn() : fn(); }
+  await flush();
+  assert.deepEqual(asked, ['/api/tv/detail/movie/7']);
+  assert.ok(s.ui.logos.has('https://image.tmdb.org/t/p/w500/7.png?ink'));
 });
 
 test('a title drawn in black shows in white, and one that cannot be seen leaves the text', () => {
