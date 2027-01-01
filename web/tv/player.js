@@ -422,7 +422,7 @@ window.createSpectrePlayer = function (ui) {
   };
   const FILLER = {full: ' · Filler', half: ' · Half filler'};
   const number = ({season, episode, filler}) => 'S' + pad(season) + ' · E' + pad(episode) + (FILLER[filler] || '');
-  const episode = s => s.body.media_type === 'tv' ? number({season: s.body.season, episode: s.body.episode, filler: s.play?.filler})
+  const episode = s => s.body.media_type === 'bonus' ? 'Extra · ' + s.body.film : s.body.media_type === 'tv' ? number({season: s.body.season, episode: s.body.episode, filler: s.play?.filler})
     + (s.options.name ? '   ' + s.options.name : '') : '';
   const current = s => s.seekingTo != null ? s.seekingTo : dropped(s) ? s.startAt : video.currentTime + (s.play ? s.play.t0 : 0);
   const media = !television && navigator.mediaSession;
@@ -1494,9 +1494,10 @@ window.createSpectrePlayer = function (ui) {
   }
   function request(item, options) {
     const body = {media_type: item.media_type, tmdb_id: item.id || item.tmdb_id, title: item.title,
-      original_title: item.original_title, year: item.year, imdb_id: item.imdb_id, device: deviceId,
+      original_title: item.original_title, year: item.year, imdb_id: item.imdb_id, cut: options.cut, device: deviceId,
       client: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
       caps: capabilities()};
+    if (body.media_type === 'bonus') Object.assign(body, {episode: item.episode_number, film: item.film});
     if (body.media_type === 'tv') {
       body.season = options.season || item.season_number || 1;
       body.episode = options.episode || item.episode_number || 1;
@@ -1511,7 +1512,7 @@ window.createSpectrePlayer = function (ui) {
   }
   // The TV fills its buffer before the first image moves: three to eight seconds for a film on the disk. While a
   // title waits on its page, the same start is made without sound or picture, then held. OK only releases it.
-  const sameTitle = (a, b) => ['media_type', 'tmdb_id', 'season', 'episode'].every(k => String(a[k]) === String(b[k]));
+  const sameTitle = (a, b) => ['media_type', 'tmdb_id', 'season', 'episode', 'cut'].every(k => String(a[k]) === String(b[k]));
   /** @type {SpectreHeld<ReturnType<typeof request>> | null} */
   let held = null;
   function hold(item, options = {}) {

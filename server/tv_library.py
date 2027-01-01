@@ -11,9 +11,10 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import core, tv_db
+from . import core, tv_cuts, tv_db
 from .config import LANGUAGE
 from .sources.base import file_identity
+from .sources.local import extra_of
 
 LOCAL_ID = 1 << 48
 _SCAN_LOCK = threading.Lock()
@@ -40,8 +41,9 @@ def norm(name):
 
 def target(body):
     mt, tid = body.get('media_type'), body.get('tmdb_id')
-    s, e = (body.get('season', 1), body.get('episode', 1)) if mt == 'tv' else (0, 0)
-    if mt not in ('movie', 'tv') or any(type(v) is not int or not 0 <= v < 2**53 for v in (tid, s, e)) or not tid or (mt == 'tv' and not e):
+    s, e = (body.get('season', 1), body.get('episode', 1)) if mt == 'tv' else (0, body.get('episode') if mt == 'bonus' else 0)
+    if (mt not in ('movie', 'tv', 'bonus') or any(type(v) is not int or not 0 <= v < 2**53 for v in (tid, s, e))
+            or not tid or (mt != 'movie' and not e)):
         raise ValueError('Invalid movie or episode')
     return mt, tid, s, e
 
@@ -97,7 +99,7 @@ def scan(lookup=True, stop=None, *, only_transfers=False):
     """Resolve matches outside the transaction. Replace the whole index in one commit."""
     global _entries, _aliases
     with _SCAN_LOCK:
-        entries, matches, rows, aliases = {}, {}, [], {}
+        entries, matches, rows, aliases, extras, films = {}, {}, [], {}, [], {}
         with tv_db.tv_db() as c:
             known_ids = {key: int(value) for key, value in c.execute(
                 "SELECT key,value FROM kv WHERE key LIKE 'library:%'") if value.isdigit()}
@@ -119,6 +121,9 @@ def scan(lookup=True, stop=None, *, only_transfers=False):
                         identity = file_identity(path.stat())
             except OSError:
                 continue
+            if entry.media_type == 'bonus':
+                extras.append((source_key, adapter, entry, identity))
+                continue
             mt = entry.media_type
             key = (mt, entry.title, entry.year)
             if not entry.tmdb_id and key not in matches:
@@ -133,6 +138,14 @@ def scan(lookup=True, stop=None, *, only_transfers=False):
             entries[source_key] = (adapter, entry, identity, tid)
             rows.append((source_key, mt, tid, entry.season, entry.episode, identity[2],
                          entry.modified, entry.title, entry.year, '{}'))
+            if mt == 'movie':
+                films.setdefault((norm(entry.title), entry.year), tid)
+        for source_key, adapter, entry, identity in extras:
+            # On the page of its film, by the same name and year. Without that film there is no page to show it on.
+            tid = films.get((norm(entry.title), entry.year))
+            if tid:
+                entries[source_key] = (adapter, entry, identity, tid)
+                rows.append((source_key, 'bonus', tid, 0, entry.episode, identity[2], entry.modified, entry.title, entry.year, '{}'))
         with tv_db.tv_db() as c:
             c.execute('BEGIN IMMEDIATE')
             previous = c.execute('SELECT * FROM tv_library ORDER BY file_path').fetchall()
@@ -142,6 +155,8 @@ def scan(lookup=True, stop=None, *, only_transfers=False):
                     for table in ('tv_progress', 'watchlist', 'reactions'):
                         c.execute(f'UPDATE OR IGNORE {table} SET tmdb_id=? WHERE media_type=? AND tmdb_id=?',
                                   (new, mt, old))
+                    if mt == 'movie':
+                        c.execute("UPDATE OR IGNORE tv_progress SET tmdb_id=? WHERE media_type='bonus' AND tmdb_id=?", (new, old))
                     if mt == 'tv':
                         c.execute('UPDATE OR IGNORE series_media_prefs SET tmdb_id=? WHERE tmdb_id=?', (new, old))
                 c.execute('DELETE FROM tv_library')
@@ -160,7 +175,7 @@ def refresh(stop):
         try:
             if tv_db.get_secret('tmdb_api_key'):
                 missing = {(e.media_type, e.title, e.year) for _, e, _, tid in _entries.values()
-                           if tid >= LOCAL_ID}
+                           if tid >= LOCAL_ID and e.media_type != 'bonus'}
                 matched = False
                 for key in missing:
                     while not stop.is_set() and not changed.is_set() and core.picture_busy():
@@ -237,15 +252,89 @@ def titles(adapter):
             for source, entry, _, tid in _entries.values() if source is adapter}
 
 
-def _files(key):
+def _cut(source_key):
+    """The cut a film file holds, by its name or its folder."""
+    path = Path(source_key)
+    return tv_cuts.of(path.stem, path.parent.name)
+
+
+def watched_cut(key):
+    """The cut this film was last watched in, None when it never was."""
+    return tv_db.kv_get(f'cut:{key[1]}') if key[0] == 'movie' else None
+
+
+def going_on(key):
+    """The cut of a film left in the middle, None when there is nothing to resume."""
+    return watched_cut(key) if key[0] == 'movie' and playback(progress(key))['resume_ticks'] else None
+
+
+def _files(key, cut=None):
+    """Every file of a title, or of this cut of a film. The one to open first: the cut it was watched in, then the largest."""
     with tv_db.tv_db() as c:
-        files = c.execute("""SELECT file_path FROM tv_library WHERE media_type=? AND tmdb_id=?
-                             AND season=? AND episode=? ORDER BY file_path LIKE 'optional:%', size DESC""", key).fetchall()
-    return [row['file_path'] for row in files]
+        files = [row['file_path'] for row in c.execute(
+            """SELECT file_path FROM tv_library WHERE media_type=? AND tmdb_id=?
+               AND season=? AND episode=? ORDER BY file_path LIKE 'optional:%', size DESC""", key)]
+    if key[0] != 'movie':
+        return files
+    if cut:
+        meant = tv_cuts.meant(cut, map(_cut, files))
+        return [f for f in files if _cut(f) in meant]
+    files = [f for f in files if _cut(f) != tv_cuts.BONUS] or files      # Extras are not the film.
+    watched = watched_cut(key) if len(files) > 1 else None
+    if watched:
+        files.sort(key=lambda f: (_cut(f) != watched, not tv_cuts.same(_cut(f), watched)))
+    return files
 
 
-def lookup(key):
+def film_cuts(tmdb_id):
+    """The cuts of a film to choose between on its page, [] when there is only one."""
+    key = ('movie', int(tmdb_id), 0, 0)
+    ready, growing = [], []
     for source_key in _files(key):
+        pair = _entries.get(source_key)
+        if pair:
+            (ready if pair[1].progress >= 1 else growing).append(_cut(source_key))
+    return tv_cuts.choices(ready, growing, (watched_cut(key),), going_on=going_on(key))
+
+
+def film_extras(tmdb_id):
+    """The videos that come with a film, each one played on its own and with its own position."""
+    items = {}
+    with tv_db.tv_db() as c:
+        rows = c.execute("""SELECT * FROM tv_library LEFT JOIN tv_progress USING(media_type,tmdb_id,season,episode)
+                            WHERE media_type='bonus' AND tmdb_id=? ORDER BY file_path""", (int(tmdb_id),)).fetchall()
+    for row in _present(rows):
+        _, title, section = extra_of(Path(row['file_path'].partition('bonus/')[2]))
+        items.setdefault(row['episode'], dict(id=row['episode'], title=title, section=section, on_disk=True, **playback(dict(row))))
+    return sorted(items.values(), key=lambda item: item['section'] != '')
+
+
+def source_cut(key, path=None, cut=None):
+    """The cut of the film about to play, None for an episode."""
+    if key[0] != 'movie':
+        return None
+    if path:
+        for source_key in _files(key):
+            try:
+                if resolve(source_key) == path:
+                    return _cut(source_key)
+            except (ValueError, OSError):
+                continue
+    return next(map(_cut, _files(key, cut)), tv_cuts.CINEMA)
+
+
+def same_moment(saved, key, cut):
+    """Where to go on in this cut, in seconds, when the film was left in another. Scenes were added all along, so a
+    shorter one is entered in proportion, and a minute early: seeing a little again is better than missing some."""
+    pos, watched = playback(saved)['resume_ticks'] / TICKS, watched_cut(key)
+    if not pos or not watched or tv_cuts.same(cut, watched):
+        return pos
+    runtime = _listed_runtime(key) if cut == tv_cuts.CINEMA else 0        # The runtime TMDB gives is that of cinemas.
+    return max(0, pos * min(1, (runtime or float('inf')) / (saved['runtime_ticks'] / TICKS)) - 60)
+
+
+def lookup(key, cut=None):
+    for source_key in _files(key, cut):
         try:
             return resolve(source_key)
         except (ValueError, OSError):
@@ -257,14 +346,14 @@ def growing_entry(source_key):
     return pair and pair[1].progress < 1
 
 
-def playable(key):
-    return lookup(key) or any(growing_entry(k) for k in _files(key))
+def playable(key, cut=None):
+    return lookup(key, cut) or any(growing_entry(k) for k in _files(key, cut))
 
 
-def open_video(key):
-    if path := lookup(key):
+def open_video(key, cut=None):
+    if path := lookup(key, cut):
         return path
-    for source_key in _files(key):
+    for source_key in _files(key, cut):
         pair = _entries.get(source_key)
         if pair and pair[1].progress < 1:
             adapter, entry, _, _ = pair
@@ -280,9 +369,12 @@ def progress(key):
 
 def known_runtime(key):
     """Seconds, from an earlier viewing or from TMDB data already here, 0 when neither tells. Not from the file."""
-    ticks = progress(key).get('runtime_ticks')
-    if ticks:
-        return ticks / TICKS
+    return (progress(key).get('runtime_ticks') or 0) / TICKS or _listed_runtime(key)
+
+
+def _listed_runtime(key):
+    if key[0] == 'bonus':
+        return 0
     if key[0] == 'tv':
         episodes = (_season_data(key[1], key[2]) or {}).get('episodes') or []
         minutes = next((e.get('runtime') for e in episodes if e.get('episode_number') == key[3]), 0)
@@ -301,7 +393,7 @@ def glanced(pos, duration):
     return pos < (min(limit, duration * .05) if duration else limit)
 
 
-def save(key, pos, duration, ended=False, *, pending_scene=False):
+def save(key, pos, duration, ended=False, *, pending_scene=False, cut=None):
     if duration <= 0:
         return
     pos = min(max(0, pos), duration)
@@ -317,6 +409,9 @@ def save(key, pos, duration, ended=False, *, pending_scene=False):
                 return
         c.execute('INSERT OR REPLACE INTO tv_progress VALUES (?,?,?,?,?,?,?,?,?)',
                   (*key, round(pos * TICKS), round(duration * TICKS), int(watched), pct, time.time()))
+        if cut and key[0] == 'movie':
+            c.execute('INSERT OR REPLACE INTO kv (key, value, updated) SELECT ?1,?2,?3 WHERE NOT EXISTS '
+                      '(SELECT 1 FROM kv WHERE key=?1 AND value=?2)', (f'cut:{key[1]}', json.dumps(cut), time.time()))
     invalidate_index()
 
 
@@ -531,7 +626,7 @@ def _present(rows):
 
 def count_titles():
     with tv_db.tv_db() as c:
-        rows = c.execute('SELECT media_type,tmdb_id,file_path,size FROM tv_library').fetchall()
+        rows = c.execute("SELECT media_type,tmdb_id,file_path,size FROM tv_library WHERE media_type<>'bonus'").fetchall()
     return len({(r['media_type'], r['tmdb_id']) for r in _present(rows)})
 
 
@@ -581,9 +676,10 @@ def index():
     titles, episodes, all_progress = {}, {}, {}
     present_files = []
     with tv_db.tv_db() as c:
+        # What comes with a film stays on the page of that film.
         rows = c.execute('''SELECT * FROM tv_library LEFT JOIN tv_progress USING(media_type,tmdb_id,season,episode)
-                            ORDER BY mtime DESC''').fetchall()
-        prog_rows = c.execute('SELECT * FROM tv_progress ORDER BY updated DESC').fetchall()
+                            WHERE media_type<>'bonus' ORDER BY mtime DESC''').fetchall()
+        prog_rows = c.execute("SELECT * FROM tv_progress WHERE media_type<>'bonus' ORDER BY updated DESC").fetchall()
         drow = c.execute("SELECT value FROM kv WHERE key='dismissed_continue'").fetchone()
         dismissed = json.loads(drow[0]) if drow else {}
         if not isinstance(dismissed, dict):

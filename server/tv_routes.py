@@ -148,6 +148,9 @@ def tv_detail(media_type, tmdb_id):
     try:
         tmdb_id = tv_library.current_id(media_type, tmdb_id)
         data = tv_catalog.get_details(media_type, tmdb_id)
+        if media_type == 'movie':
+            data['cuts'] = tv_library.film_cuts(tmdb_id)
+            data['bonus'] = bool(tv_library.film_extras(tmdb_id))
         try:
             event = tv_catalog.detail_spotlight(media_type, tmdb_id, item=data)
             return jsonify(ok=True, item=data, **event)
@@ -160,6 +163,12 @@ def tv_detail(media_type, tmdb_id):
         return jsonify(ok=False, error=_safe_error(exc)), 401
     except Exception as exc:
         return jsonify(ok=False, error=_safe_error(exc, 'Title temporarily unavailable.')), 502
+
+
+@tv_bp.get('/bonus/<int:tmdb_id>')
+def tv_bonus(tmdb_id):
+    """The videos that come with a film, each one played on its own."""
+    return jsonify(ok=True, items=tv_library.film_extras(tv_library.current_id('movie', tmdb_id)))
 
 
 @tv_bp.get('/season/<int:tmdb_id>/<int:season_num>')

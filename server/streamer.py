@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from dataclasses import dataclass
 
-from . import core, tv_db, tv_fillers, tv_library, tv_segments, tv_thumbs, tv_trailer
+from . import core, tv_cuts, tv_db, tv_fillers, tv_library, tv_segments, tv_thumbs, tv_trailer
 from .config import LANG
 from .sources.base import file_identity
 from .tv_stream_media import (
@@ -64,6 +64,7 @@ class Video:
     infohash: str = ''
     file: dict | None = None
     identity: tuple = ()    # of the file at path when the session took it
+    cut: str | None = None  # of a film
 
     def replaced(self):
         """FFmpeg keeps a deleted film open. Another film under the same name is not what was asked for."""
@@ -75,11 +76,16 @@ class Video:
 
 def resolve(body):
     key = tv_library.target(body)
-    if path := tv_library.lookup(key):
-        return Video(path, identity=file_identity(path.stat()))
-    if not tv_library.playable(key):
+    cut = body.get('cut') if key[0] == 'movie' else None
+    if cut and not tv_cuts.valid(cut):
+        raise ValueError('Invalid cut')
+    if not cut and (left := tv_library.going_on(key)) and tv_library.playable(key, left):
+        cut = left      # Even while that cut still arrives and another one is complete.
+    if path := tv_library.lookup(key, cut):
+        return Video(path, identity=file_identity(path.stat()), cut=tv_library.source_cut(key, path))
+    if not tv_library.playable(key, cut):
         raise Problem(404, 'Not in your library')
-    return Video(lt_owned=True)
+    return Video(lt_owned=True, cut=tv_library.source_cut(key, cut=cut))
 
 
 def startup_buffer(rate, bps, remaining, piece_bytes=0):
@@ -210,7 +216,8 @@ class Session:
         self.on_publish = None
         self.next = tv_library.next_episode(key)
         saved = tv_library.progress(key)
-        self.start = position(body.get('start', tv_library.playback(saved)['resume_ticks'] / tv_library.TICKS))
+        self.cut = getattr(source, 'cut', None)
+        self.start = position(body.get('start', tv_library.same_moment(saved, key, self.cut)))
         self.prefs = tv_db.get_prefs()
         self.directory = root / self.sid
         caps = body.get('caps') or {}
@@ -493,7 +500,7 @@ class Session:
             if self.closing:
                 raise InterruptedError()
         pieces = None
-        opened = self.source.path or tv_library.open_video(self.key)
+        opened = self.source.path or tv_library.open_video(self.key, self.cut)
         if isinstance(opened, Path):
             self.source.path, self.source.identity = opened, file_identity(opened.stat())
             url = str(opened)
@@ -593,6 +600,8 @@ class Session:
     def load_segments(self):
         try:
             media_type, tmdb_id = self.key[:2]
+            if media_type == 'bonus':
+                return      # The known moments are those of the film.
             imdb = self.imdb_id
             if not imdb and self.key[1] < tv_library.LOCAL_ID and tv_db.get_secret('tmdb_api_key'):
                 from .tv_catalog import tmdb_get
@@ -800,6 +809,11 @@ class Session:
             core.set_setting('stream_active', info)
             self.last_publish = time.monotonic()
 
+    def _store(self, duration, *state, **more):
+        if self.cut:
+            more['cut'] = self.cut
+        tv_library.save(self.key, self.pos, duration, *state, **more)
+
     def save(self, body):
         if self.held:
             return
@@ -822,7 +836,7 @@ class Session:
             # The position is the viewer's. Keep it with a runtime known elsewhere, except near the end.
             runtime = tv_library.known_runtime(self.key) if self.pos is not None else 0
             if runtime and self.pos < .9 * runtime - 150 and (self.pos, runtime) != self.last_saved:
-                tv_library.save(self.key, self.pos, runtime)
+                self._store(runtime)
                 self.last_saved = self.pos, runtime
             return
         if self.chosen:
@@ -837,9 +851,9 @@ class Session:
             ended = self.ended or bool(self.key[0] == 'tv' and merged_outro and self.pos >= merged_outro['start'])
             if (self.pos, self.media.duration, ended, pending) != self.last_saved:
                 if pending:
-                    tv_library.save(self.key, self.pos, self.media.duration, pending_scene=True)
+                    self._store(self.media.duration, pending_scene=True)
                 else:
-                    tv_library.save(self.key, self.pos, self.media.duration, ended)
+                    self._store(self.media.duration, ended)
                 self.last_saved = self.pos, self.media.duration, ended, pending
 
     def snapshot(self, generation=None):
@@ -1009,7 +1023,7 @@ class Session:
         following = self.next if self.prefs['prefetch'] else None
         if following and self.fillers:
             following = dict(following, filler=tv_fillers.kind(self.fillers, following['season'], following['episode']))
-        play_out = dict(play, next=following, segments=segments, subtitle_size=self.prefs['subtitle_size'],
+        play_out = dict(play, cut=self.cut, next=following, segments=segments, subtitle_size=self.prefs['subtitle_size'],
                         filler=tv_fillers.kind(self.fillers, *self.key[2:]), next_story=self.next_story)
         if win is not None:
             play_out['local_window'] = win
@@ -1023,7 +1037,7 @@ class Session:
         """The timeline's preview pictures. A download gets them a few minutes after its last byte."""
         if not self.thumbs and time.monotonic() >= self.thumbs_check:
             self.thumbs_check = time.monotonic() + 2
-            whole = self.source.path or (self.pieces and self.pieces.complete and tv_library.lookup(self.key))
+            whole = self.source.path or (self.pieces and self.pieces.complete and tv_library.lookup(self.key, self.cut))
             self.thumbs = tv_thumbs.info(whole) if whole else None
             if whole and not self.thumbs and not self.held and not core.picture_busy():
                 tv_thumbs.schedule(whole)
@@ -1259,7 +1273,7 @@ class Manager:
         if 'start' in body:
             position(body['start'])
         hold = body.get('hold') is True
-        if hold and not tv_library.lookup(key):
+        if hold and not tv_library.lookup(key, body.get('cut') if key[0] == 'movie' else None):
             raise Problem(409, 'No local file to prepare')       # Only what is on the disk: holding never downloads.
 
         def wanted():
@@ -1508,7 +1522,7 @@ class Manager:
         p = s.pieces
         if not (p and p.complete):
             return False
-        local_path = tv_library.lookup(s.key)
+        local_path = tv_library.lookup(s.key, s.cut)      # Never another cut in the middle of the film.
         if not local_path or local_path.stat().st_size != p.size:
             tv_library.changed.set()
             return False
@@ -2058,7 +2072,7 @@ class Handler(BaseHTTPRequestHandler):
             return s.note_hls_served(version, name, size, arrived, sending)
         if name == 'file' + m.suffix and mode == 'A':
             mime = TYPES[m.suffix]
-            path = tv_library.lookup(s.key)
+            path = tv_library.lookup(s.key, s.cut)
             if not path or path != s.source.path:
                 raise Problem(404, 'File unavailable')
             with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:

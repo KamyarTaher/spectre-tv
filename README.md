@@ -42,7 +42,11 @@ media/
         Example Show S01E02.mkv
 ```
 
-The scanner recognizes MP4, M4V, MKV, WebM, MOV, AVI, TS and M2TS. Use `S01E02`, `1x02` or a numbered episode in a season folder. A year helps distinguish remakes. To choose an exact TMDB match, add a tag such as `{tmdb-12345}` to the movie name or show folder. Hidden files, symbolic links, empty files, samples and common extras are skipped.
+The scanner recognizes MP4, M4V, MKV, WebM, MOV, AVI, TS and M2TS. Use `S01E02`, `1x02` or a numbered episode in a season folder. A year helps distinguish remakes. To choose an exact TMDB match, add a tag such as `{tmdb-12345}` to the movie name or show folder. Hidden files, symbolic links, empty files and samples are skipped.
+
+What comes with a film has an Extras button of its own on the film's page, apart from the cuts, and each video keeps its own position. Put it in a folder of the film called `Extras`, `Featurettes`, `Trailers`, `Interviews`, `Behind the Scenes` or `Deleted Scenes`, or end the file name with `-trailer`, `-featurette`, `-behindthescenes`, `-deleted`, `-interview`, `-scene` or `-short`. A folder with `BONUS` after the year works too. Extras never show among your films or in Continue Watching.
+
+Keep several cuts of a film side by side: `Film (2014).mkv` and `Film (2014) Extended.mkv`. Once TMDB has matched the film, or with the same `{tmdb-12345}` tag, its page lets you choose, and Resume goes on in the cut you were watching. Theatrical, Extended, Director's Cut, Unrated, Final Cut, Ultimate Cut, Special Edition and named cuts such as "Rogue Cut" are recognized after the year, also written as `{edition-Final Cut}`.
 
 Keep SRT, WebVTT, ASS or SSA subtitles next to the film or episode. Use the same base name, optionally followed by a language code and `.forced` or `.sdh`. A plain `Film.srt` works too. Spectre reads UTF-8, UTF-16 with a byte order mark and older Windows-1252 files. Text is converted to WebVTT. Subtitles stored inside the film as pictures (Blu-ray, DVD, broadcast) are shown as they are, without touching the video. Advanced ASS styling, and picture subtitles in a file of their own, are unsupported.
 

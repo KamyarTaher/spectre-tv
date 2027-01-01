@@ -132,6 +132,7 @@ interface SpectreNextEpisode {
 }
 
 interface SpectrePlayInfo {
+  cut?: string | null;
   mode: string;
   url: string;
   t0: number;
@@ -168,6 +169,15 @@ interface SpectreCastMember {
   name: string;
   character?: string;
   photo?: string;
+}
+
+interface SpectreCut {
+  id: string;
+  label: string;
+  note: string;
+  on_disk: boolean;
+  selected: boolean;
+  names: string[];
 }
 
 interface SpectreEpisode {
@@ -216,6 +226,8 @@ interface SpectreMediaItem {
   seasons?: SpectreSeasonSummary[];
   cast?: SpectreCastMember[];
   similar?: SpectreMediaItem[];
+  cuts?: SpectreCut[];
+  bonus?: boolean;
   available?: boolean;
   in_library?: boolean;
   in_watchlist?: boolean;
@@ -283,6 +295,7 @@ interface SpectreClosePayload {
 }
 
 interface SpectreWatchOptions {
+  cut?: string;
   season?: number | null;
   episode?: number | null;
   name?: string;
