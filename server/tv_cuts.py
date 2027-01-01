@@ -105,16 +105,18 @@ def meant(cut, cuts):
     return {c for c in names if (names[c] == names[cut] if cut in names else same(c, cut))}
 
 
-def choices(on_disk, offered, preferred=(), notes=None, *, names=None, going_on=None):
+def choices(on_disk, offered, preferred=(), notes=None, *, names=None, going_on=None, runtimes=None):
     """What the page of a film offers, nothing when there is a single cut. on_disk: one cut per file, the one to open
     first. offered: one per release. names: as fold gives them. The one selected is going_on, the cut left in the middle,
-    else what is on the disk, else a cut from preferred."""
+    else what is on the disk, else a cut from preferred. runtimes: {cut: minutes} for those known."""
     names = names or fold([*offered, *on_disk])
     here = [names[c] for c in on_disk]
     cuts = [c for c in dict.fromkeys(names[c] for c in (*on_disk, *offered)) if c != BONUS]
     if len(cuts) < 2:
         return []
     selected = next(c for c in (names.get(going_on), *here, *map(names.get, preferred), *cuts) if c in cuts)
+    said = {c: [raw for raw in names if names[raw] == c] for c in cuts}
     return [dict(id=c, label=label(c), note='' if c in here else (notes or {}).get(c, ''), on_disk=c in here,
-                 selected=c == selected, names=[raw for raw in names if names[raw] == c])
+                 selected=c == selected, names=said[c],
+                 runtime=next(filter(None, map((runtimes or {}).get, [c, *said[c]])), None))
             for c in sorted(cuts, key=lambda c: c != CINEMA)]

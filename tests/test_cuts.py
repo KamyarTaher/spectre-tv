@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from server import streamer, tv_cuts, tv_db, tv_library
+from server import streamer, tv_cuts, tv_db, tv_library, tv_stream_media
 from server.app import create_app
 from server.config import Settings
 
@@ -84,6 +84,26 @@ class Films(unittest.TestCase):
         for wrong in ('bonus', '../x', 5):
             with self.assertRaises(ValueError):
                 streamer.resolve({**BODY, 'cut': wrong})
+
+    def test_each_cut_tells_its_length_once_it_was_played_and_never_a_guess(self):
+        def lengths():
+            cuts = self.app.test_client().get(f'/api/tv/detail/movie/{TMDB}').get_json()['item']['cuts']
+            return {c['id']: c['runtime'] for c in cuts}
+
+        def played(path, minutes, rate):
+            info = {'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'avg_frame_rate': rate},
+                                {'codec_type': 'audio', 'codec_name': 'aac'}], 'format': {'duration': str(minutes * 60)}}
+            tv_stream_media.save_probe(tv_stream_media.cue_cache_key(path), info)
+        self.assertEqual(lengths(), {'cinema': None, 'extended': None})
+        tv_db.cache_set('tmdb_cache', '/movie/603?language=en-US', {'runtime': 153}, 1000)
+        played(self.long, 152.5, '25/1')            # Sped up: it says nothing about the cut.
+        self.assertEqual(lengths(), {'cinema': 153, 'extended': None})
+        played(self.long, 158.8, '24000/1001')
+        played(self.usual, 152.3, '24000/1001')
+        self.assertEqual(lengths(), {'cinema': 153, 'extended': 159})
+        with tv_db.tv_db() as c:
+            c.execute("DELETE FROM tmdb_cache WHERE cache_key LIKE 'probe:%'")
+        self.assertEqual(lengths(), {'cinema': 153, 'extended': 159})
 
     def test_the_cut_watched_is_the_one_resumed(self):
         tv_library.save(FILM, 1800, 7200, cut='cinema')

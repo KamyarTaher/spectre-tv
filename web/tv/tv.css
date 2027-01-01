@@ -244,6 +244,8 @@ body.booting #app, #launch.projecting + #app {
 .hero-logo-img {
   width: 100%; height: 100%; max-width: 27.6rem; object-fit: contain; object-position: left center;
 }
+/* Drawn in black, for a light page. */
+.hero-logo-img.ink-white { filter: brightness(0) invert(1); }
 .hero-title-text {
   font-size: 2.9rem; font-weight: 850; letter-spacing: -.047em; line-height: 1.02; padding-bottom: .08em;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
@@ -408,7 +410,11 @@ body.booting #app, #launch.projecting + #app {
 .detail-actions .btn-secondary { background-color: #2e313ceb; }
 .detail-actions .btn-secondary.focused { background-color: #fff; }
 .detail-choices { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 2.2rem; margin-top: .9rem; }
-.detail-cuts { display: flex; flex-wrap: wrap; gap: .6rem; }
+/* One choice in a single frame, apart from the buttons above, which each do something. */
+.detail-cuts {
+  display: flex; flex-wrap: wrap; gap: .3rem; padding: .3rem; border-radius: 1.1rem;
+  background: #14161ed9; box-shadow: inset 0 0 0 1px var(--line);
+}
 .detail-choices[hidden], .detail-cuts[hidden], #detail-bonus[hidden] { display: none; }
 /* Not a cut of the film but a door to something else: set apart, square and with an arrow. */
 #detail-bonus { position: relative; min-height: 2.46rem; padding: .4rem .9rem; border-radius: .6rem; font-size: 1rem; gap: .5rem; }
@@ -448,11 +454,17 @@ body.booting #app, #launch.projecting + #app {
   .extra-play { font-size: 0; gap: 0; padding: .65rem; }
   .extra-play svg { width: 18px; height: 18px; }
 }
-.cut-chip { font-weight: 600; color: #d7dae3; }
-.cut-chip.active::after { bottom: .16rem; }
-.cut-chip.active { color: #fff; }
-.cut-chip.focused { color: #12131a; }
-.cut-note { font-size: .82em; font-weight: 600; opacity: .78; }
+.cut-chip {
+  flex-direction: column; align-items: flex-start; gap: .2rem; min-height: 3.4rem; padding: .5rem .8rem .5rem 1.15rem; border-radius: .85rem;
+  background: none; box-shadow: none; color: #d7dae3; line-height: 1.2;
+}
+.cut-chip.active::after { display: none; }
+.cut-chip.focused { color: #12131a; box-shadow: var(--ring); }
+.cut-name { display: flex; align-items: center; gap: .45rem; }
+/* Its place is always there: nothing moves when another one is picked. */
+.cut-name .icon { visibility: hidden; width: 1.05rem; height: 1.05rem; stroke-width: 3; }
+.cut-chip.active .cut-name .icon { visibility: visible; }
+.cut-note { font-size: .9em; font-weight: 600; font-variant-numeric: tabular-nums; opacity: .8; }
 /* A card knows a shorter text than the page. Rather than move everything when the rest comes, wait for it:
    a page that takes longer than half a second shows the short one meanwhile. */
 .pending :is(.detail-tagline,.detail-meta,.detail-overview,.detail-credits-line,.detail-actions-wrap) { animation: late 160ms linear .45s both; }

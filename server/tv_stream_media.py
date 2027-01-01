@@ -86,7 +86,7 @@ MAX_EXPLICIT_TS_CUTS = 12_000
 PROBE_VERSION = 5
 PROBE_ENTRIES = (
     'format=duration,start_time:stream=codec_type,codec_name,codec_tag_string,channels,pix_fmt,profile,width,height,'
-    'color_transfer,bit_rate,extradata_size'
+    'color_transfer,bit_rate,extradata_size,avg_frame_rate'
     ':stream_tags=language,title,BPS,BPS-eng:stream_disposition'
     ':stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id,bl_present_flag,el_present_flag'
     ':chapter=start_time,end_time:chapter_tags=title')
@@ -456,6 +456,17 @@ def probe_cache_key(infohash, file_index, size):
     if not isinstance(size, int) or size <= 0:
         return None
     return f'probe:t:{infohash}:{file_index}:{size}'
+
+
+def film_minutes(info):
+    """How long the film of an analysis is, 0 when that is not sure: not one sped up to 25 images a second."""
+    try:
+        video = next(s for s in info['streams'] if s.get('codec_type') == 'video')
+        images, seconds = map(int, video['avg_frame_rate'].split('/'))
+        rate = images / seconds
+        return 0 if rate < 23 or 24.9 < rate < 25.1 or 49.8 < rate < 50.2 else round(float(info['format']['duration']) / 60)
+    except (ArithmeticError, AttributeError, KeyError, StopIteration, TypeError, ValueError):
+        return 0
 
 
 def cue_cache_key(pieces_or_url, size=None):
