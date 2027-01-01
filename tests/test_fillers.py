@@ -158,14 +158,18 @@ class Episodes(Fixture):
         self.assertEqual(len(self.asked), 2)
 
     def test_all_processes_together_keep_the_delay_of_the_guide(self):
-        asked = []
+        # The times the delay is counted from, not those of the requests: the note is written to disk in between, and a
+        # slow write would move one request closer to the next.
+        asked, note = [], tv_db.kv_set
         with patch.object(tv_fillers, 'PAUSE', .2), \
-                patch.object(tv_fillers.requests, 'get', side_effect=lambda *a, **k: asked.append(time.time()) or Mock(text='')):
+                patch.object(tv_db, 'kv_set', side_effect=lambda key, value: asked.append(value) or note(key, value)), \
+                patch.object(tv_fillers.requests, 'get', return_value=Mock(text='')) as get:
             jobs = [threading.Thread(target=tv_fillers._page, args=('x',)) for _ in range(3)]
             for job in jobs:
                 job.start()
             for job in jobs:
                 job.join()
+        self.assertEqual((len(asked), get.call_count), (3, 3))
         self.assertTrue(all(b - a >= .19 for a, b in zip(asked, asked[1:])), asked)
 
     def test_a_guide_that_is_down_is_not_asked_for_every_series(self):
