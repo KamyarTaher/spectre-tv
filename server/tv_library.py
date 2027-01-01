@@ -11,7 +11,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import core, tv_cuts, tv_db
+from . import core, tv_cuts, tv_db, tv_stream_media
 from .config import LANGUAGE
 from .sources.base import file_identity
 from .sources.local import extra_of
@@ -286,6 +286,27 @@ def _files(key, cut=None):
     return files
 
 
+def cut_runtimes(key):
+    """{cut: minutes} for the cuts of a film whose length is known, never an estimate. Playing a file analyses it: that is
+    kept for good here, the analysis itself is not. Theatrical: what TMDB gives, unless it is another cut's."""
+    kept = tv_db.kv_get(f'runtimes:{key[1]}', {})
+    found = dict(kept)
+    for source_key in _files(key):
+        try:
+            seen = tv_stream_media.cached_probe(tv_stream_media.cue_cache_key(resolve(source_key)))
+        except (ValueError, OSError):
+            continue
+        minutes = seen and tv_stream_media.film_minutes(seen[0]['info'])
+        if minutes:
+            found[_cut(source_key)] = minutes
+    if found != kept:
+        tv_db.kv_set(f'runtimes:{key[1]}', found)
+    listed = round(_listed_runtime(key) / 60)
+    if listed and abs(found.get(tv_cuts.CINEMA, listed) - listed) <= 2:
+        found[tv_cuts.CINEMA] = listed
+    return found
+
+
 def film_cuts(tmdb_id):
     """The cuts of a film to choose between on its page, [] when there is only one."""
     key = ('movie', int(tmdb_id), 0, 0)
@@ -294,7 +315,7 @@ def film_cuts(tmdb_id):
         pair = _entries.get(source_key)
         if pair:
             (ready if pair[1].progress >= 1 else growing).append(_cut(source_key))
-    return tv_cuts.choices(ready, growing, (watched_cut(key),), going_on=going_on(key))
+    return tv_cuts.choices(ready, growing, (watched_cut(key),), going_on=going_on(key), runtimes=cut_runtimes(key))
 
 
 def film_extras(tmdb_id):

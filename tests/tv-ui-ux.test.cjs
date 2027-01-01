@@ -826,10 +826,11 @@ test('Spotlight Home and Detail use w1280 and w500 on LG, with originals and sma
       const photo = s.document.querySelector(background).pending;
       const logo = s.document.querySelector(title).lastElementChild;
       assert.equal(photo.src, webos ? item.backdrop : item.backdrop_hd);
-      assert.equal(logo.src, webos ? base + 'w500/title.png' : item.logo);
+      assert.equal(logo.src, (webos ? base + 'w500/title.png' : item.logo) + '?ink');
+      assert.equal(logo.crossOrigin, 'anonymous', 'its pixels are read');
       photo.onerror();
       assert.equal(photo.src, base + (webos ? 'w780/tv.jpg' : 'w1280/key.jpg'));
-      if (!webos) logo.onerror();
+      logo.onerror();
       assert.equal(logo.src, base + 'w500/title.png');
       assert.ok(!logo.onerror);
     }
@@ -2252,7 +2253,7 @@ test('browsing never shows the plain title before the drawn one', async () => {
   const plain = wrap.children[0];
   assert.equal(plain.textContent, 'Film 1');
   assert.equal(plain.style.visibility, 'hidden', 'its drawn title is on the way');
-  assert.equal(wrap.lastElementChild.src, 'https://image.tmdb.org/t/p/w500/1.png');
+  assert.equal(wrap.lastElementChild.src, 'https://image.tmdb.org/t/p/w500/1.png?ink');
   await fire(700);
   assert.equal(plain.style.visibility, '', 'a late one gives way to the text');
   await fire(140);
@@ -2263,6 +2264,35 @@ test('browsing never shows the plain title before the drawn one', async () => {
   s.ui.previewSelection(bare);
   await fire(170);
   assert.ok(!wrap.children[0].style.visibility);
+});
+
+test('a title drawn in black shows in white, and one that cannot be seen leaves the text', () => {
+  const s = richSandbox({webos: true});
+  const make = s.document.createElement;
+  let pixels;
+  s.document.createElement = tag => tag !== 'canvas' ? make(tag) : {getContext: () => ({
+    drawImage() {}, getImageData: (x, y, w, h) => ({data: Array.from({length: w * h}, (_, i) => pixels(i / (w * h))).flat()}),
+  })};
+  const wrap = s.document.querySelector('#detail-logo-wrap');
+  const clear = [0, 0, 0, 0], black = [0, 0, 0, 255], red = [170, 0, 0, 255], white = [255, 255, 255, 255];
+  const shown = (id, paint) => {
+    pixels = paint;
+    s.ui.renderDetailContent({media_type: 'movie', id, title: 'Film', logo: `https://image.tmdb.org/t/p/w500/${id}.png`});
+    const logo = wrap.lastElementChild;
+    let inked = false;
+    Object.assign(logo, {naturalWidth: 500, naturalHeight: 120, classList: {toggle: (name, on) => { inked = on; }},
+      remove() { wrap.children.splice(wrap.children.indexOf(logo), 1); }});
+    logo.onload();
+    return wrap.children.map(el => el === logo ? (inked ? 'white logo' : 'logo') : 'text' + (el.style.visibility || ''));
+  };
+  assert.deepEqual(shown(1, at => at < .3 ? white : clear), ['logo']);
+  assert.deepEqual(shown(2, at => at < .3 ? black : clear), ['white logo']);
+  assert.deepEqual(shown(3, at => at < .3 ? red : clear), ['logo'], 'a dark red is seen');
+  assert.deepEqual(shown(4, at => at < .2 ? black : at < .3 ? white : clear), ['logo'], 'black with a light edge is seen');
+  assert.deepEqual(shown(5, () => clear), ['text'], 'an empty picture');
+  assert.deepEqual(shown(6, () => black), ['text'], 'a black block has no shape to show in white');
+  s.document.createElement = tag => tag !== 'canvas' ? make(tag) : {getContext() { throw new Error('tainted'); }};
+  assert.deepEqual(shown(7, () => clear), ['logo'], 'not readable: as it is');
 });
 
 test('Magic Remote requires an 8 px move and 150 ms dwell, with instant D-pad and mouse presses', async () => {
@@ -3991,6 +4021,30 @@ test('a television scrolls a list by itself, and forgets a movement that never e
     assert.match(block, new RegExp(list + '[^{]*\\{ will-change: transform; \\}'));
   }
   assert.match(block, /\.episode-row \{ content-visibility: auto; contain-intrinsic-block-size: auto 9\.45rem; \}/);
+});
+
+test('each cut says how long it is, and the page goes by the one picked', async () => {
+  const cuts = [
+    {id: 'cinema', label: 'Theatrical', note: '', on_disk: true, selected: true, names: ['cinema'], runtime: 153},
+    {id: 'extended', label: 'Extended', note: '', on_disk: true, selected: false, names: ['extended'], runtime: 159},
+    {id: 'final', label: 'Final Cut', note: '', on_disk: true, selected: false, names: ['final'], runtime: null},
+  ];
+  const film = {id: 502, media_type: 'movie', title: 'Film', available: true, runtime: 153, cuts};
+  const s = richSandbox({onFetch: async path => path.includes('/detail/') ? {ok: true, item: film} : {ok: true}});
+  s.ui.state.config = {prefs: {}};
+  s.ui.state.tab = 'home';
+  const page = s.document.querySelector('#detail-overlay');
+  for (const id of ['#detail-actions', '#detail-cuts']) page.appendChild(s.document.querySelector(id));
+  await s.ui.openDetail(film);
+  await flush();
+  const row = s.document.querySelector('#detail-cuts'), meta = s.document.querySelector('#detail-meta');
+  const note = chip => (chip.innerHTML.match(/cut-note">([^<]*)/) || [])[1];
+  const [usual, long, none] = row.children.map(note);
+  assert.ok(usual && long.includes(' · +6'), long);
+  assert.equal(none, undefined, 'never a guess');
+  assert.ok(meta.innerHTML.includes(usual));
+  row.children[1].click();
+  assert.ok(meta.innerHTML.includes(long.split(' · ')[0]) && !meta.innerHTML.includes(usual));
 });
 
 test('a film kept in several cuts offers them under its buttons and plays the one picked', async () => {

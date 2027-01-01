@@ -1816,7 +1816,37 @@
 
   function logoSource(item) {
     const small = tmdbSize(item.logo, 'w500');
-    return {small, src: !television && item.logo.startsWith('https://image.tmdb.org/t/p/original/') ? item.logo : small};
+    const src = !television && item.logo.startsWith('https://image.tmdb.org/t/p/original/') ? item.logo : small;
+    // Its pixels are read below. A copy kept from before, asked for without that right, would be refused: another address.
+    return {small, src: src.startsWith('https://image.tmdb.org/') ? src + '?ink' : src};
+  }
+
+  // TMDB also has logos drawn in black, for light pages: here they are on the screen and nobody sees them.
+  // 'white' for one to show in white, 'none' when it would be an empty space or a plain block, '' for all the others.
+  const inks = new Map();
+  function logoInk(img) {
+    const known = inks.get(img.src);
+    if (known !== undefined) return known;
+    let ink = '';
+    try {
+      const canvas = document.createElement('canvas');
+      const w = canvas.width = 64;
+      const h = canvas.height = Math.max(1, Math.min(64, Math.round(w * img.naturalHeight / img.naturalWidth)));
+      const ctx = canvas.getContext('2d', {willReadFrequently: true});
+      ctx.drawImage(img, 0, 0, w, h);
+      const px = ctx.getImageData(0, 0, w, h).data;
+      let drawn = 0, lit = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        drawn += px[i + 3];
+        if (Math.max(px[i], px[i + 1], px[i + 2]) >= 80) lit += px[i + 3];
+      }
+      const covered = drawn / (255 * w * h);
+      if (covered < .005) ink = 'none';
+      else if (lit < drawn * .15) ink = covered > .9 ? 'none' : 'white';
+    } catch (_) { /* Not readable: shown as it is. */ }
+    if (inks.size > 300) inks.clear();
+    inks.set(img.src, ink);
+    return ink;
   }
 
   // The plain title only shows when there is no drawn one, or when that one is late: both in turn look like a flash.
@@ -1834,20 +1864,32 @@
     const {small, src} = logoSource(item);
     let img = logos.get(src);
     if (img && !img.isConnected && img.complete && img.naturalWidth) logos.delete(src);
-    else img = new Image();
+    else {
+      img = new Image();
+      img.crossOrigin = 'anonymous';
+    }
     img.className = 'hero-logo-img';
     img.alt = item.title;
     img.decoding = 'async';
     const drawn = () => {
       if (!root.contains(plain)) return;
       clearTimeout(root.titleTimer);
+      const ink = logoInk(img);
+      if (ink === 'none') {
+        plain.style.visibility = '';
+        img.remove();
+        return;
+      }
+      img.classList.toggle('ink-white', ink === 'white');
       img.hidden = false;
       plain.remove();
     };
     img.onload = () => { if (root.contains(img)) drawn(); };
     if (src !== small) img.onerror = () => {
       img.onerror = null;
-      if (root.contains(img)) img.src = small;
+      if (!root.contains(img)) return;
+      img.removeAttribute('crossorigin');
+      img.src = small;
     };
     img.hidden = true;
     root.appendChild(img);
@@ -1860,6 +1902,7 @@
     const {src} = logoSource(item);
     if (logos.has(src)) return;
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.fetchPriority = 'low';
     img.src = src;
@@ -1903,7 +1946,7 @@
     if (item.certification) parts.push(`<span class="meta-cert">${esc(item.certification)}</span>`);
     // An unreleased series has a date to show, its number of seasons can wait for its own page.
     if (item.seasons_count && (detail || !arrival(item))) parts.push(`<span>${Number(item.seasons_count)} season${item.seasons_count > 1 ? 's' : ''}</span>`);
-    else if (!item.seasons_count && item.runtime) parts.push(`<span>${fmtRuntime(item.runtime)}</span>`);
+    else if (!item.seasons_count && item.runtime) parts.push(`<span>${fmtRuntime((detail && chosenCut(item)?.runtime) || item.runtime)}</span>`);
     if (item.vote_average) parts.push(`<span>${icon('star')}${Number(item.vote_average).toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1})}</span>`);
     if (!detail || !nowhere(item)) parts.push(`<span class="status-label">${statusLabel(item)}</span>`);     // The button says it there.
     if (item.episode_label && !comingSoon(item)) parts.push(returning(item) ? `<span class="meta-next">${esc(arrival(item))}</span>` : `<span>${esc(item.episode_label)}</span>`);
@@ -3123,9 +3166,13 @@
     bonus.innerHTML = icon('list') + 'Extras' + icon('next');
     bonus.onclick = () => openExtras(item);
     $('#detail-choices').hidden = row.hidden && bonus.hidden;
+    if (!row.hidden) $('#detail-meta').innerHTML = metadata(item, true);       // The running time is that of the cut picked.
+    const usual = cuts.find(c => c.id === 'cinema')?.runtime;
     row.replaceChildren(...(row.hidden ? [] : cuts.map(cut => {
-      const chip = button('filter-chip cut-chip', esc(cut.label) + (cut.note ? ` <span class="cut-note">${esc(cut.note)}</span>` : ''),
-        () => pickCut(item, cut));
+      const more = usual && cut.runtime && cut.runtime - usual;
+      const notes = [fmtRuntime(cut.runtime), more && `${more > 0 ? '+' : '−'}${fmtRuntime(Math.abs(more))}`, cut.note].filter(Boolean);
+      const chip = button('filter-chip cut-chip', `<span class="cut-name">${esc(cut.label)}${icon('check')}</span>` +
+        (notes.length ? `<span class="cut-note">${esc(notes.join(' · '))}</span>` : ''), () => pickCut(item, cut));
       chip.dataset.cut = cut.id;
       chip.classList.toggle('active', cut === chosen);
       chip.setAttribute('role', 'radio');
